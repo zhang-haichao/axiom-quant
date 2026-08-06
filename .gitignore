@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+.pytest_runtime_*/
+.mission/
+.learnings/
+data/
+strategies/user/
+*.log
+desktop.png
+mobile*.png

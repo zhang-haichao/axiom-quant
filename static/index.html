@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Axiom Quant · 量化研究工作台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">AQ</div><div><strong>Axiom Quant</strong><span>Research OS</span></div></div>
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item active" data-section="workbench"><span class="nav-icon">⌂</span>工作台</button>
+        <button class="nav-item" data-section="data"><span class="nav-icon">◫</span>数据中心</button>
+        <button class="nav-item" data-section="strategies"><span class="nav-icon">⌘</span>策略库</button>
+        <button class="nav-item" data-section="jobs"><span class="nav-icon">◷</span>任务与报告</button>
+      </nav>
+      <div class="sidebar-foot"><span class="status-dot"></span><span>本地研究环境</span><small id="health-text">检查中</small></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><span class="eyebrow">A 股量化研究</span><h1 id="page-title">策略工作台</h1></div>
+        <div class="top-actions"><span class="data-chip"><span class="status-dot"></span>数据源 <b id="source-label">AKShare</b></span><button class="ghost-button" id="refresh-all" title="刷新数据与任务"><span>↻</span>刷新</button></div>
+      </header>
+
+      <section class="section active" id="section-workbench">
+        <div class="workspace-grid">
+          <section class="panel editor-panel">
+            <div class="panel-head"><div><span class="eyebrow">Strategy Lab</span><h2>策略编辑器</h2></div><div class="panel-actions"><button class="icon-button" id="load-rotation" title="载入多标的动量轮动">⇄</button><button class="ghost-button" id="import-strategy"><span>⇧</span>导入 .py</button><input id="strategy-file" type="file" accept=".py,text/x-python" hidden /><button class="primary-button" id="save-strategy"><span>＋</span>保存策略</button></div></div>
+            <div class="strategy-meta"><label>策略名称<input id="strategy-name" value="我的策略" /></label><span class="language-tag">Python 3.12</span></div>
+            <textarea id="strategy-code" spellcheck="false" aria-label="Python 策略代码"></textarea>
+            <div class="editor-foot"><span>可信代码 · Worker 隔离执行</span><span id="editor-status">已载入示例</span></div>
+          </section>
+
+          <section class="panel config-panel">
+            <div class="panel-head"><div><span class="eyebrow">Backtest Config</span><h2>回测配置</h2></div><span class="config-state">可编辑</span></div>
+            <div class="form-grid">
+              <label>标的代码<input id="symbols" value="600000,510300,000300" /></label>
+              <label>频率<select id="interval"><option value="1d">日线</option><option value="1m">1 分钟</option><option value="5m">5 分钟</option><option value="15m">15 分钟</option></select></label>
+              <label>开始日期<input type="date" id="start" /></label>
+              <label>结束日期<input type="date" id="end" /></label>
+              <label>初始资金<input type="number" id="capital" value="100000" min="1000" step="1000" /></label>
+              <label>数据源<select id="source"><option value="tushare">TuShare Pro</option><option value="akshare">AKShare</option><option value="baostock">Baostock</option><option value="synthetic">演示数据</option></select></label>
+              <label>基准指数<input id="benchmark" value="000300" /></label>
+            </div>
+            <details class="advanced"><summary>交易成本与撮合规则</summary><div class="form-grid compact"><label>佣金率<input type="number" id="commission" value="0.0003" step="0.0001" /></label><label>最低佣金<input type="number" id="min-commission" value="5" step="1" /></label><label>卖出印花税<input type="number" id="stamp" value="0.001" step="0.0001" /></label><label>滑点率<input type="number" id="slippage" value="0.0005" step="0.0001" /></label></div><p class="hint">信号在当前 bar 收盘生成，默认下一根 K 线开盘成交；股票与 ETF 遵循 T+1。</p></details>
+            <button class="run-button" id="run-backtest"><span>▶</span>运行回测</button>
+            <div class="run-note"><span class="status-dot amber"></span><span id="run-status">数据不足时将明确标记为演示数据</span></div>
+          </section>
+        </div>
+
+        <section class="results-area">
+          <div class="results-head"><div><span class="eyebrow">Latest Run</span><h2>回测结果</h2></div><div class="result-actions"><button class="ghost-button" id="download-report" disabled>⇩ 导出 HTML</button><span id="result-id">尚未运行</span></div></div>
+          <div class="metric-grid" id="metrics"><div class="empty-state">运行一次回测后，这里会显示收益、回撤、波动和交易质量。</div></div>
+          <div class="chart-panel"><div class="chart-title"><h3>权益曲线</h3><span id="chart-caption">—</span></div><canvas id="equity-chart" height="230"></canvas></div>
+          <div class="trade-panel"><div class="chart-title"><h3>交易明细</h3><span id="trade-count">0 笔</span></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>成交额</th><th>已实现盈亏</th></tr></thead><tbody id="trades"><tr><td colspan="7" class="empty-cell">暂无交易记录</td></tr></tbody></table></div></div>
+        </section>
+      </section>
+
+      <section class="section" id="section-data">
+        <div class="section-heading data-heading">
+          <div><span class="eyebrow">Data Center</span><h2>市场数据中心</h2><p>从数据下载、质量检查到单标的研究，一处查看股票名称、行情、收益、风险与成交量。</p></div>
+          <button class="ghost-button" id="refresh-cache"><span>↻</span>刷新数据目录</button>
+        </div>
+
+        <div class="data-overview" aria-label="数据中心概览">
+          <div class="overview-card"><span>本地数据集</span><strong id="data-dataset-count">0</strong><small>代码 × 频率</small></div>
+          <div class="overview-card"><span>覆盖标的</span><strong id="data-symbol-count">0</strong><small>股票 / ETF / 指数</small></div>
+          <div class="overview-card"><span>行情记录</span><strong id="data-record-count">0</strong><small>OHLCV 标准数据</small></div>
+          <div class="overview-card"><span>真实数据集</span><strong id="data-real-count">0</strong><small>排除演示回退数据</small></div>
+        </div>
+
+        <div class="data-command-grid">
+          <div class="panel data-form data-download-panel">
+            <div class="panel-head"><div><span class="eyebrow">Acquire</span><h3>下载与更新</h3></div><span class="data-health-tag">本地缓存</span></div>
+            <label>股票 / ETF / 指数代码<input id="data-symbols" value="600000,510300,000300" placeholder="例如：600000, 510300" /></label>
+            <div class="symbol-examples"><span>常用：</span><button type="button" data-symbol-preset="600000">浦发银行</button><button type="button" data-symbol-preset="600519">贵州茅台</button><button type="button" data-symbol-preset="510300">沪深 300 ETF</button><button type="button" data-symbol-preset="000300">沪深 300</button></div>
+            <div class="form-grid">
+              <label>开始日期<input type="date" id="data-start" /></label>
+              <label>结束日期<input type="date" id="data-end" /></label>
+              <label>频率<select id="data-interval"><option value="1d">日线</option><option value="1m">1 分钟</option><option value="5m">5 分钟</option><option value="15m">15 分钟</option></select></label>
+              <label>来源<select id="data-source"><option value="tushare">TuShare Pro · 凭据已配置</option><option value="akshare">AKShare · 公开行情</option><option value="baostock">Baostock · 公开行情</option><option value="synthetic">演示数据 · 流程验证</option></select></label>
+            </div>
+            <button class="run-button" id="fetch-data"><span>⇩</span>下载并写入数据目录</button>
+            <p id="data-status" class="hint" aria-live="polite">支持批量代码；同一代码与频率会安全更新本地缓存。</p>
+          </div>
+
+          <div class="panel cache-panel">
+            <div class="panel-head catalog-head"><div><span class="eyebrow">Data Catalog</span><h3>本地数据目录</h3></div><span id="cache-count">0 个数据集</span></div>
+            <div class="catalog-tools"><label class="search-field"><span>⌕</span><input id="dataset-search" placeholder="搜索名称或代码" /></label><select id="dataset-kind-filter" aria-label="按标的类型筛选"><option value="all">全部类型</option><option value="stock">A 股股票</option><option value="etf">ETF 基金</option><option value="index">市场指数</option></select></div>
+            <div class="table-wrap catalog-table-wrap"><table class="catalog-table"><thead><tr><th>标的名称</th><th>时间范围</th><th>最新价 / 涨跌</th><th>数据量</th><th>来源</th></tr></thead><tbody id="cache-table"><tr><td colspan="5" class="empty-cell">正在读取数据目录…</td></tr></tbody></table></div>
+          </div>
+        </div>
+
+        <section class="data-detail-shell">
+          <div class="empty-state data-detail-empty" id="data-detail-empty"><strong>选择一个数据集开始分析</strong><span>点击上方目录中的股票、ETF 或指数，即可查看完整行情与统计图表。</span></div>
+          <div id="data-detail-content" hidden>
+            <div class="instrument-head">
+              <div class="instrument-title"><span class="eyebrow">Instrument Explorer</span><div><h2 id="selected-symbol-name">—</h2><code id="selected-symbol-code">—</code></div><div class="instrument-tags" id="selected-symbol-meta"></div></div>
+              <div class="instrument-actions"><span id="data-source-badge" class="source-badge">—</span><button class="ghost-button" id="download-data-json">⇩ JSON</button><button class="primary-button" id="download-data-csv">⇩ 下载 CSV</button></div>
+            </div>
+            <div class="instrument-profile" id="selected-profile"></div>
+            <div class="data-metric-grid" id="data-detail-metrics"></div>
+            <div class="panel market-chart-panel">
+              <div class="chart-title chart-toolbar"><div><h3 id="data-chart-title">价格趋势与成交量</h3><span id="data-range-caption">—</span></div><div class="segmented-control" id="data-chart-tabs" aria-label="图表类型"><button class="active" data-chart-view="price">K 线趋势</button><button data-chart-view="risk">收益与回撤</button><button data-chart-view="distribution">分布与波动</button></div></div>
+              <div id="data-chart" class="plotly-chart" role="img" aria-label="标的交互行情图"></div>
+              <p class="chart-help">鼠标悬停查看精确数据；框选可缩放，双击恢复；图表工具栏可保存图片。</p>
+            </div>
+            <div class="panel raw-data-panel">
+              <div class="panel-head"><div><span class="eyebrow">Raw OHLCV</span><h3>原始行情预览</h3></div><span id="data-row-count">0 条</span></div>
+              <div class="table-wrap raw-table-wrap"><table><thead><tr><th>交易时间</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>涨跌幅</th><th>振幅</th><th>成交量</th></tr></thead><tbody id="data-preview"><tr><td colspan="8" class="empty-cell">暂无行情</td></tr></tbody></table></div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="section" id="section-strategies"><div class="section-heading"><span class="eyebrow">Strategy Library</span><h2>策略库</h2><p>内置示例和你保存的策略都可以直接载入工作台。</p></div><div class="strategy-list" id="strategy-list"></div></section>
+
+      <section class="section" id="section-jobs"><div class="section-heading"><span class="eyebrow">Jobs & Reports</span><h2>任务与报告</h2><p>回测在独立 Worker 进程中运行，结果会持久化为 JSON 和 HTML。</p></div><div class="jobs-layout"><div class="panel"><div class="panel-head"><h3>回测任务</h3><button class="ghost-button" id="refresh-jobs">↻ 更新</button></div><div class="job-list" id="job-list"><div class="empty-state">暂无任务</div></div></div><div class="panel schedule-panel"><div class="panel-head"><div><span class="eyebrow">Scheduler</span><h3>定时回测</h3></div></div><label>任务名称<input id="schedule-name" value="收盘后策略复盘" /></label><label>间隔（分钟）<input type="number" id="schedule-interval" value="1440" min="1" /></label><button class="primary-button" id="create-schedule"><span>＋</span>创建定时任务</button><div class="schedule-list" id="schedule-list"></div></div></div></section>
+    </main>
+  </div>
+  <script src="/static/vendor/plotly.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
