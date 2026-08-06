@@ -63,6 +63,7 @@ class BacktestRequest(BaseModel):
     universe_mode: str = Field(default="selected", pattern="^(selected|all|fixed)$")
     selected_symbols: list[str] = Field(default_factory=list)
     sample_size: int = Field(default=50, ge=1, le=10_000)
+    data_source_filter: str | None = Field(default=None, pattern="^(tushare|akshare|baostock|synthetic-demo)$")
     start: str
     end: str
     interval: str = "1d"
@@ -321,6 +322,7 @@ def create_backtest(request: BacktestRequest) -> dict[str, Any]:
     payload["strategy_code"] = definition["code"]
     payload["execution_mode"] = definition["execution_mode"]
     payload["worker_timeout_seconds"] = 3600 if payload["universe_mode"] == "all" else 600
+    payload["worker_memory_mb"] = 4096 if payload["universe_mode"] == "all" else 1024
     payload["config"] = {key: payload.pop(key) for key in ("initial_capital", "commission_rate", "min_commission", "stamp_duty_rate", "slippage_rate", "lot_size", "t_plus_one", "benchmark_symbol")}
     job_id = _submit(payload)
     return {"job_id": job_id, "status": "queued"}

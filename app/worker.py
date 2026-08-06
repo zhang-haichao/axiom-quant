@@ -39,6 +39,8 @@ def execute_job(job_id: str, payload: dict[str, Any], data_root: str, database_p
         mode = payload.get("universe_mode", "selected")
         selected_symbols = payload.get("selected_symbols") or payload.get("symbols") or []
         universe = data_store.resolve_universe(mode, interval, selected_symbols=selected_symbols, limit=payload.get("sample_size"))
+        if payload.get("data_source_filter"):
+            universe = [item for item in universe if item.get("source") == payload["data_source_filter"]]
         if not universe:
             raise ValueError("所选范围没有数据中心已下载的日线股票")
         symbols = [item["symbol"] for item in universe]

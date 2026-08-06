@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -182,6 +183,33 @@ class InstrumentCatalog:
         except OSError:
             pass
 
+    def update_stock_basics(self, frame: pd.DataFrame) -> int:
+        updated = 0
+        for _, row in frame.iterrows():
+            symbol = str(row.get("symbol") or str(row.get("ts_code", "")).split(".")[0]).zfill(6)
+            if not symbol.isdigit():
+                continue
+            listing = str(row.get("list_date") or "")
+            if len(listing) == 8 and listing.isdigit():
+                listing = f"{listing[:4]}-{listing[4:6]}-{listing[6:]}"
+            ts_code = str(row.get("ts_code") or "")
+            current = self.entries.get(symbol, {})
+            self.entries[symbol] = {
+                **current,
+                "name": str(row.get("name") or current.get("name") or f"待识别A 股股票"),
+                "kind": "stock",
+                "area": str(row.get("area") or ""),
+                "industry": str(row.get("industry") or ""),
+                "market": str(row.get("market") or ""),
+                "listing_date": listing or current.get("listing_date"),
+                "exchange": {"SH": "上海证券交易所", "SZ": "深圳证券交易所", "BJ": "北京证券交易所"}.get(ts_code.split(".")[-1], _exchange_name(symbol, "stock")),
+                "profile_updated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            updated += 1
+        if updated:
+            self._save()
+        return updated
+
 
 def normalize_ohlcv(frame: pd.DataFrame, symbol: str) -> pd.DataFrame:
     if frame is None or frame.empty:
@@ -247,6 +275,8 @@ class DataStore:
             "end_date": summary["end_date"],
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "instrument": identity,
+            "summary_version": 1,
+            **summary,
         }
         path.with_suffix(".json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
         return path
@@ -269,11 +299,15 @@ class DataStore:
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
                 symbol = str(metadata["symbol"])
                 interval = str(metadata["interval"])
-                frame = self.load(symbol, interval)
                 kind = str(metadata.get("kind") or infer_instrument_kind(symbol))
                 instrument = self.catalog.resolve(symbol, kind)
                 instrument.update(metadata.get("instrument") or {})
-                summary = self._summarize(frame, interval)
+                if metadata.get("summary_version") == 1:
+                    summary = {key: metadata.get(key) for key in (
+                        "rows", "start_date", "end_date", "trading_days", "latest_open", "latest_high", "latest_low", "latest_close", "latest_volume", "daily_change", "period_return", "annual_return", "annualized_volatility", "max_drawdown", "period_high", "period_low", "average_volume", "average_amplitude", "data_completeness"
+                    )}
+                else:
+                    summary = self._summarize(self.load(symbol, interval), interval)
                 rows.append(
                     {
                         **metadata,
@@ -590,6 +624,153 @@ class TushareProvider:
         # TuShare 的日线成交量单位是“手”，项目内部统一为股/份。
         data["volume"] = pd.to_numeric(data["volume"], errors="coerce") * 100
         return normalize_ohlcv(data, symbol)
+
+
+class TushareUniverseSync:
+    """Resumable A-share daily snapshot sync using TuShare's recommended trade-date loop."""
+
+    def __init__(self, store: DataStore | None = None, pro: Any | None = None) -> None:
+        self.store = store or DataStore()
+        self.pro = pro
+
+    def _client(self):
+        if self.pro is not None:
+            return self.pro
+        token = os.environ.get("TUSHARE_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("TuShare Token 未配置，请设置 TUSHARE_TOKEN 环境变量")
+        try:
+            import tushare as ts
+        except ImportError as exc:
+            raise RuntimeError("未安装 tushare，请运行 pip install tushare") from exc
+        self.pro = ts.pro_api(token)
+        return self.pro
+
+    @staticmethod
+    def _safe_error(exc: Exception) -> str:
+        message = str(exc)
+        token = os.environ.get("TUSHARE_TOKEN", "").strip()
+        return message.replace(token, "[已隐藏]") if token else message
+
+    def _request(self, label: str, call, attempts: int = 5):
+        for attempt in range(attempts):
+            try:
+                return call()
+            except Exception as exc:
+                if attempt + 1 >= attempts:
+                    raise RuntimeError(f"TuShare {label} 请求失败：{self._safe_error(exc)}") from exc
+                time.sleep(min(2 ** attempt, 8))
+
+    def sync(self, start: str, end: str, progress=None) -> dict[str, Any]:
+        start_key = pd.Timestamp(start).strftime("%Y%m%d")
+        end_key = pd.Timestamp(end).strftime("%Y%m%d")
+        if start_key > end_key:
+            raise ValueError("开始日期不能晚于结束日期")
+        pro = self._client()
+        basics = []
+        for status in ("L", "D", "P"):
+            frame = self._request(
+                f"stock_basic({status})",
+                lambda status=status: pro.stock_basic(
+                    exchange="",
+                    list_status=status,
+                    fields="ts_code,symbol,name,area,industry,market,list_date",
+                ),
+            )
+            if frame is not None and not frame.empty:
+                basics.append(frame)
+        basic_frame = pd.concat(basics, ignore_index=True).drop_duplicates("ts_code") if basics else pd.DataFrame()
+        catalog_updated = self.store.catalog.update_stock_basics(basic_frame) if not basic_frame.empty else 0
+
+        calendar = self._request(
+            "trade_cal",
+            lambda: pro.trade_cal(exchange="SSE", start_date=start_key, end_date=end_key, is_open="1"),
+        )
+        if calendar is None or calendar.empty:
+            raise RuntimeError("TuShare 交易日历未返回开放交易日")
+        trade_dates = sorted(str(value) for value in calendar.loc[pd.to_numeric(calendar["is_open"], errors="coerce") == 1, "cal_date"].tolist())
+        snapshot_root = self.store.root / "universe" / "tushare_daily"
+        snapshot_root.mkdir(parents=True, exist_ok=True)
+        downloaded = 0
+        snapshot_rows = 0
+        warnings: list[str] = []
+        snapshot_paths: list[Path] = []
+        for index, trade_date in enumerate(trade_dates, start=1):
+            snapshot_path = snapshot_root / f"{trade_date}.csv.gz"
+            valid_cache = False
+            if snapshot_path.exists():
+                try:
+                    cached = pd.read_csv(snapshot_path, nrows=2, dtype={"ts_code": str, "trade_date": str})
+                    valid_cache = {"ts_code", "trade_date", "open", "high", "low", "close", "vol"}.issubset(cached.columns)
+                except (OSError, ValueError):
+                    valid_cache = False
+            if not valid_cache:
+                raw = self._request(
+                    f"daily({trade_date})",
+                    lambda trade_date=trade_date: pro.daily(
+                        trade_date=trade_date,
+                        fields="ts_code,trade_date,open,high,low,close,vol",
+                    ),
+                )
+                if raw is None or raw.empty:
+                    warnings.append(f"{trade_date} 未返回行情")
+                    continue
+                if len(raw) >= 6000:
+                    raise RuntimeError(f"{trade_date} 返回 {len(raw)} 行，达到 TuShare 单次上限，无法确认全市场完整性")
+                raw.to_csv(snapshot_path, index=False, compression="gzip")
+                downloaded += 1
+            snapshot_paths.append(snapshot_path)
+            if progress and (index == 1 or index == len(trade_dates) or index % 10 == 0):
+                progress(index, len(trade_dates), f"交易日快照 {trade_date}")
+
+        daily_frames = []
+        for snapshot_path in snapshot_paths:
+            frame = pd.read_csv(snapshot_path, dtype={"ts_code": str, "trade_date": str})
+            snapshot_rows += len(frame)
+            daily_frames.append(frame)
+        if not daily_frames:
+            raise RuntimeError("没有可用于全市场同步的 TuShare 日线快照")
+        daily = pd.concat(daily_frames, ignore_index=True).drop_duplicates(["ts_code", "trade_date"])
+        symbols = daily["ts_code"].astype(str).str.split(".").str[0].str.zfill(6)
+        non_a_share = symbols.str.startswith(("200", "900"))
+        excluded_non_a_share_rows = int(non_a_share.sum())
+        daily = daily.loc[~non_a_share].copy()
+        failed_symbols: list[dict[str, str]] = []
+        saved_symbols = 0
+        grouped_count = int(daily["ts_code"].nunique())
+        for index, (ts_code, frame) in enumerate(daily.groupby("ts_code", sort=True), start=1):
+            symbol = str(ts_code).split(".")[0].zfill(6)
+            try:
+                normalized = frame.rename(columns={"trade_date": "date", "vol": "volume"}).copy()
+                normalized["volume"] = pd.to_numeric(normalized["volume"], errors="coerce") * 100
+                instrument = self.store.catalog.resolve(symbol, "stock")
+                self.store.save(normalized, symbol, "1d", "tushare", kind="stock", instrument=instrument)
+                saved_symbols += 1
+            except Exception as exc:
+                failed_symbols.append({"symbol": symbol, "error": self._safe_error(exc)})
+            if progress and (index == grouped_count or index % 250 == 0):
+                progress(index, grouped_count, f"写入个股数据 {symbol}")
+
+        result = {
+            "source": "tushare",
+            "start": pd.Timestamp(start).strftime("%Y-%m-%d"),
+            "end": pd.Timestamp(end).strftime("%Y-%m-%d"),
+            "trade_date_count": len(trade_dates),
+            "downloaded_trade_dates": downloaded,
+            "snapshot_row_count": int(snapshot_rows),
+            "unique_market_rows": int(len(daily)),
+            "excluded_non_a_share_rows": excluded_non_a_share_rows,
+            "catalog_updated": int(catalog_updated),
+            "market_symbol_count": grouped_count,
+            "saved_symbol_count": saved_symbols,
+            "failed_symbols": failed_symbols,
+            "warnings": warnings,
+            "completed_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        manifest = snapshot_root / f"manifest_{start_key}_{end_key}.json"
+        manifest.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        result["manifest"] = str(manifest)
+        return result
 
 
 @dataclass

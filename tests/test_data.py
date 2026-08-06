@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.data import DataStore, TushareProvider, normalize_ohlcv, tushare_code
+from app.data import DataStore, TushareProvider, TushareUniverseSync, normalize_ohlcv, tushare_code
 
 
 def test_normalize_ohlcv_standardizes_columns_and_dates():
@@ -107,3 +107,56 @@ def test_tushare_provider_requires_server_side_token(monkeypatch):
     monkeypatch.delenv("TUSHARE_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="TUSHARE_TOKEN"):
         TushareProvider().fetch("600000", "2024-08-01", "2024-08-07", "1d", "stock")
+
+
+def test_tushare_universe_sync_is_resumable_and_persists_readable_stock_datasets(tmp_path):
+    class FakePro:
+        def __init__(self):
+            self.daily_calls = []
+
+        def stock_basic(self, **parameters):
+            status = parameters["list_status"]
+            if status != "L":
+                return pd.DataFrame(columns=["ts_code", "symbol", "name", "area", "industry", "market", "list_date"])
+            return pd.DataFrame(
+                [
+                    {"ts_code": "600000.SH", "symbol": "600000", "name": "浦发银行", "area": "上海", "industry": "银行", "market": "主板", "list_date": "19991110"},
+                    {"ts_code": "300750.SZ", "symbol": "300750", "name": "宁德时代", "area": "福建", "industry": "电池", "market": "创业板", "list_date": "20180611"},
+                ]
+            )
+
+        def trade_cal(self, **parameters):
+            return pd.DataFrame({"cal_date": ["20240806", "20240807"], "is_open": [1, 1]})
+
+        def daily(self, **parameters):
+            self.daily_calls.append(parameters["trade_date"])
+            day = parameters["trade_date"]
+            return pd.DataFrame(
+                {
+                    "ts_code": ["600000.SH", "300750.SZ", "200012.SZ"],
+                    "trade_date": [day, day, day],
+                    "open": [10, 20, 3],
+                    "high": [11, 21, 3.1],
+                    "low": [9, 19, 2.9],
+                    "close": [10.5, 20.5, 3.0],
+                    "vol": [1000, 2000, 500],
+                }
+            )
+
+    pro = FakePro()
+    sync = TushareUniverseSync(DataStore(tmp_path), pro=pro)
+    first = sync.sync("2024-08-06", "2024-08-07")
+    second = sync.sync("2024-08-06", "2024-08-07")
+
+    assert first["trade_date_count"] == 2
+    assert first["saved_symbol_count"] == 2
+    assert first["excluded_non_a_share_rows"] == 2
+    assert first["failed_symbols"] == []
+    assert second["downloaded_trade_dates"] == 0
+    assert pro.daily_calls == ["20240806", "20240807"]
+    universe = DataStore(tmp_path).resolve_universe("all", "1d")
+    assert [(item["symbol"], item["name"], item["source"]) for item in universe] == [
+        ("300750", "宁德时代", "tushare"),
+        ("600000", "浦发银行", "tushare"),
+    ]
+    assert DataStore(tmp_path).load("300750", "1d")["volume"].tolist() == [200000, 200000]
