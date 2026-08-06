@@ -695,6 +695,33 @@ class TushareUniverseSync:
                     f"{self._safe_error(fallback_error)}"
                 ) from fallback_error
 
+    def _trade_calendar(self, pro, start_key: str, end_key: str) -> tuple[pd.DataFrame, str, str | None]:
+        """读取开放交易日；TuShare 小时级限流时使用公开交易日表。"""
+        try:
+            frame = self._request(
+                "trade_cal",
+                lambda: pro.trade_cal(exchange="SSE", start_date=start_key, end_date=end_key, is_open="1"),
+                attempts=1,
+            )
+            return frame if frame is not None else pd.DataFrame(), "tushare-trade-calendar", None
+        except RuntimeError as tushare_error:
+            try:
+                import akshare as ak
+
+                raw = ak.tool_trade_date_hist_sina()
+                if raw is None or raw.empty or "trade_date" not in raw.columns:
+                    raise RuntimeError("备用交易日表为空或缺少 trade_date 字段")
+                values = pd.to_datetime(raw["trade_date"], errors="coerce").dropna().dt.strftime("%Y%m%d")
+                values = values[(values >= start_key) & (values <= end_key)]
+                frame = pd.DataFrame({"cal_date": values.tolist(), "is_open": 1})
+                warning = f"TuShare 交易日历暂受限，日期已由 AKShare 公开交易日表补齐：{self._safe_error(tushare_error)}"
+                return frame, "akshare-trade-calendar", warning
+            except Exception as fallback_error:
+                raise RuntimeError(
+                    "交易日历同步失败；TuShare 日历受限且备用交易日表不可用："
+                    f"{self._safe_error(fallback_error)}"
+                ) from fallback_error
+
     def sync(self, start: str, end: str, progress=None) -> dict[str, Any]:
         start_key = pd.Timestamp(start).strftime("%Y%m%d")
         end_key = pd.Timestamp(end).strftime("%Y%m%d")
@@ -705,10 +732,7 @@ class TushareUniverseSync:
         basic_frame = basic_frame.drop_duplicates("ts_code") if basic_frame is not None else pd.DataFrame()
         catalog_updated = self.store.catalog.update_stock_basics(basic_frame) if not basic_frame.empty else 0
 
-        calendar = self._request(
-            "trade_cal",
-            lambda: pro.trade_cal(exchange="SSE", start_date=start_key, end_date=end_key, is_open="1"),
-        )
+        calendar, calendar_source, calendar_warning = self._trade_calendar(pro, start_key, end_key)
         if calendar is None or calendar.empty:
             raise RuntimeError("TuShare 交易日历未返回开放交易日")
         trade_dates = sorted(str(value) for value in calendar.loc[pd.to_numeric(calendar["is_open"], errors="coerce") == 1, "cal_date"].tolist())
@@ -716,7 +740,7 @@ class TushareUniverseSync:
         snapshot_root.mkdir(parents=True, exist_ok=True)
         downloaded = 0
         snapshot_rows = 0
-        warnings: list[str] = [catalog_warning] if catalog_warning else []
+        warnings: list[str] = [warning for warning in (catalog_warning, calendar_warning) if warning]
         snapshot_paths: list[Path] = []
         for index, trade_date in enumerate(trade_dates, start=1):
             snapshot_path = snapshot_root / f"{trade_date}.csv.gz"
@@ -786,6 +810,7 @@ class TushareUniverseSync:
             "excluded_non_a_share_rows": excluded_non_a_share_rows,
             "catalog_updated": int(catalog_updated),
             "catalog_source": catalog_source,
+            "calendar_source": calendar_source,
             "active_catalog_count": len(active_symbols),
             "market_symbol_count": grouped_count,
             "saved_symbol_count": saved_symbols,

@@ -199,3 +199,26 @@ def test_tushare_universe_sync_falls_back_to_bulk_names_when_stock_basic_is_rate
     assert result["catalog_source"] == "akshare-code-name"
     assert result["saved_symbol_count"] == 1
     assert DataStore(tmp_path).resolve_universe("all", "1d")[0]["name"] == "中国平安"
+
+
+def test_tushare_calendar_falls_back_without_waiting_on_hourly_limit(tmp_path, monkeypatch):
+    class RateLimitedPro:
+        def trade_cal(self, **parameters):
+            raise Exception("trade_cal 频率超限(1次/小时)")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "akshare",
+        SimpleNamespace(
+            tool_trade_date_hist_sina=lambda: pd.DataFrame(
+                {"trade_date": pd.to_datetime(["2024-08-06", "2024-08-07", "2024-08-08"])}
+            )
+        ),
+    )
+    calendar, source, warning = TushareUniverseSync(DataStore(tmp_path))._trade_calendar(
+        RateLimitedPro(), "20240806", "20240807"
+    )
+
+    assert calendar["cal_date"].tolist() == ["20240806", "20240807"]
+    assert source == "akshare-trade-calendar"
+    assert "trade_cal" in warning
