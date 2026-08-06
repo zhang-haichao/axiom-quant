@@ -62,6 +62,35 @@ class UserMacd(Strategy):
         assert client.delete("/api/strategies/MACD 零轴 6%2F13%2F5").status_code == 400
 
 
+def test_backtest_api_accepts_strategy_and_cached_universe_without_symbol_codes(monkeypatch):
+    submitted = {}
+
+    def capture(payload):
+        submitted.update(payload)
+        return "batch-job"
+
+    monkeypatch.setattr(main_module, "_submit", capture)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/backtests",
+            json={
+                "strategy_name": "MACD 零轴 6/13/5",
+                "universe_mode": "all",
+                "start": "2024-08-06",
+                "end": "2026-08-06",
+                "interval": "1d",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"job_id": "batch-job", "status": "queued"}
+    assert submitted["strategy_name"] == "MACD 零轴 6/13/5"
+    assert submitted["execution_mode"] == "per_symbol"
+    assert submitted["universe_mode"] == "all"
+    assert submitted["selected_symbols"] == []
+    assert "symbols" not in submitted
+
+
 def test_data_detail_and_download_endpoints(tmp_path, monkeypatch):
     dates = pd.date_range("2024-01-02", periods=60, freq="B")
     close = np.linspace(10, 11.5, len(dates))

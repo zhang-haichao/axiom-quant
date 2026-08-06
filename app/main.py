@@ -59,15 +59,13 @@ class StrategyRequest(BaseModel):
 
 
 class BacktestRequest(BaseModel):
-    strategy_name: str | None = None
-    strategy_code: str | None = None
-    symbols: list[str] = Field(min_length=1)
+    strategy_name: str = Field(min_length=1, max_length=60)
+    universe_mode: str = Field(default="selected", pattern="^(selected|all|fixed)$")
+    selected_symbols: list[str] = Field(default_factory=list)
+    sample_size: int = Field(default=50, ge=1, le=10_000)
     start: str
     end: str
     interval: str = "1d"
-    source: str = "akshare"
-    allow_demo_fallback: bool = True
-    kinds: dict[str, str] = Field(default_factory=dict)
     initial_capital: float = 100_000
     commission_rate: float = 0.0003
     min_commission: float = 5
@@ -126,6 +124,46 @@ def _strategy_source(name: str | None, source: str | None) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _strategy_definition(name: str) -> dict[str, Any]:
+    if name in EXAMPLES:
+        return EXAMPLES[name]
+    path = USER_STRATEGIES / f"{_safe_name(name)}.py"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="策略不存在")
+    metadata_path = path.with_suffix(".json")
+    metadata: dict[str, Any] = {}
+    if metadata_path.exists():
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            metadata = {}
+    return {
+        "name": metadata.get("name", name),
+        "description": metadata.get("description", "用户 Python 策略"),
+        "execution_mode": metadata.get("execution_mode", "portfolio"),
+        "code": path.read_text(encoding="utf-8"),
+    }
+
+
+def _public_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
+    if job is None:
+        return None
+    output = dict(job)
+    payload = dict(output.get("payload") or {})
+    payload.pop("strategy_code", None)
+    output["payload"] = payload
+    return output
+
+
+def _public_schedule(row: dict[str, Any]) -> dict[str, Any]:
+    output = dict(row)
+    raw_payload = output.get("payload") or {}
+    payload = json.loads(raw_payload) if isinstance(raw_payload, str) else dict(raw_payload)
+    payload.pop("strategy_code", None)
+    output["payload"] = payload
+    return output
+
+
 def _submit(payload: dict[str, Any]) -> str:
     job_id = store.create_job(payload)
     start_job(job_id, payload, str(DATA_ROOT), str(DATABASE_PATH))
@@ -157,6 +195,11 @@ def config() -> dict[str, Any]:
 @app.get("/api/data/cache")
 def data_cache() -> list[dict[str, Any]]:
     return data_store.inventory()
+
+
+@app.get("/api/data/universe")
+def data_universe(interval: str = "1d") -> list[dict[str, Any]]:
+    return data_store.resolve_universe("all", interval)
 
 
 @app.post("/api/data/fetch")
@@ -274,7 +317,10 @@ def delete_strategy(name: str) -> dict[str, Any]:
 @app.post("/api/backtests")
 def create_backtest(request: BacktestRequest) -> dict[str, Any]:
     payload = request.model_dump()
-    payload["strategy_code"] = _strategy_source(payload.get("strategy_name"), payload.get("strategy_code"))
+    definition = _strategy_definition(payload["strategy_name"])
+    payload["strategy_code"] = definition["code"]
+    payload["execution_mode"] = definition["execution_mode"]
+    payload["worker_timeout_seconds"] = 3600 if payload["universe_mode"] == "all" else 600
     payload["config"] = {key: payload.pop(key) for key in ("initial_capital", "commission_rate", "min_commission", "stamp_duty_rate", "slippage_rate", "lot_size", "t_plus_one", "benchmark_symbol")}
     job_id = _submit(payload)
     return {"job_id": job_id, "status": "queued"}
@@ -282,12 +328,12 @@ def create_backtest(request: BacktestRequest) -> dict[str, Any]:
 
 @app.get("/api/backtests")
 def list_backtests() -> list[dict[str, Any]]:
-    return store.list_jobs()
+    return [_public_job(job) for job in store.list_jobs()]
 
 
 @app.get("/api/backtests/{job_id}")
 def get_backtest(job_id: str) -> dict[str, Any]:
-    job = store.get_job(job_id)
+    job = _public_job(store.get_job(job_id))
     if not job:
         raise HTTPException(status_code=404, detail="回测任务不存在")
     return job
@@ -317,13 +363,15 @@ def get_report_html(job_id: str) -> FileResponse:
 
 @app.get("/api/schedules")
 def list_schedules() -> list[dict[str, Any]]:
-    return store.list_schedules()
+    return [_public_schedule(row) for row in store.list_schedules()]
 
 
 @app.post("/api/schedules")
 def create_schedule(request: ScheduleRequest) -> dict[str, Any]:
     payload = request.payload.model_dump()
-    payload["strategy_code"] = _strategy_source(payload.get("strategy_name"), payload.get("strategy_code"))
+    definition = _strategy_definition(payload["strategy_name"])
+    payload["strategy_code"] = definition["code"]
+    payload["execution_mode"] = definition["execution_mode"]
     payload["config"] = {key: payload.pop(key) for key in ("initial_capital", "commission_rate", "min_commission", "stamp_duty_rate", "slippage_rate", "lot_size", "t_plus_one", "benchmark_symbol")}
     schedule_id = store.create_schedule(request.name, request.interval_minutes, payload)
-    return {"schedule_id": schedule_id, "schedules": store.list_schedules()}
+    return {"schedule_id": schedule_id, "schedules": [_public_schedule(row) for row in store.list_schedules()]}

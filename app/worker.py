@@ -9,8 +9,8 @@ from typing import Any
 
 import multiprocessing as mp
 
-from .backtest import BacktestConfig, run_backtest
-from .data import DataStore, MarketDataService
+from .backtest import BacktestConfig, run_batch_backtest
+from .data import DataStore
 from .reports import save_report
 from .storage import JobStore
 from .strategy import StrategyLoader
@@ -34,29 +34,33 @@ def execute_job(job_id: str, payload: dict[str, Any], data_root: str, database_p
     try:
         store.update_job(job_id, "running")
         data_store = DataStore(data_root)
-        service = MarketDataService(data_store)
-        symbols = [str(symbol).strip() for symbol in payload["symbols"] if str(symbol).strip()]
         interval = payload.get("interval", "1d")
         start, end = payload["start"], payload["end"]
-        kinds = payload.get("kinds") or {}
-        data_sources: dict[str, str] = {}
+        mode = payload.get("universe_mode", "selected")
+        selected_symbols = payload.get("selected_symbols") or payload.get("symbols") or []
+        universe = data_store.resolve_universe(mode, interval, selected_symbols=selected_symbols, limit=payload.get("sample_size"))
+        if not universe:
+            raise ValueError("所选范围没有数据中心已下载的日线股票")
+        symbols = [item["symbol"] for item in universe]
+        data_sources = {item["symbol"]: item["source"] for item in universe}
+        instruments = {item["symbol"]: item for item in universe}
         for symbol in symbols:
-            try:
-                cached = data_store.load(symbol, interval, start, end)
-                metadata = data_store.metadata(symbol, interval) or {}
-                if cached.empty or (payload.get("source") != "synthetic" and metadata.get("source") == "synthetic-demo"):
-                    raise FileNotFoundError
-            except FileNotFoundError:
-                service.fetch_many(symbols=[symbol], start=start, end=end, interval=interval, source=payload.get("source", "akshare"), allow_fallback=payload.get("allow_demo_fallback", True), kinds=kinds)
-            data_sources[symbol] = (data_store.metadata(symbol, interval) or {}).get("source", "unknown")
             _audit(data_root, job_id, f"data {symbol} source={data_sources[symbol]}")
         frames = {symbol: data_store.load(symbol, interval, start, end) for symbol in symbols}
-        strategy = StrategyLoader.from_source(payload["strategy_code"])
         config = BacktestConfig(**(payload.get("config") or {}))
-        result = run_backtest(frames, strategy, config).to_dict()
+        strategy_factory = lambda: StrategyLoader.from_source(payload["strategy_code"])
+        result = run_batch_backtest(frames, strategy_factory, config, payload.get("execution_mode", "portfolio"))
+        result["universe"].update({"mode": mode, "sample_size": payload.get("sample_size"), "symbols": symbols})
         result["data_sources"] = data_sources
+        result["strategy"] = {
+            "name": payload.get("strategy_name", "未命名策略"),
+            "execution_mode": payload.get("execution_mode", "portfolio"),
+        }
+        for item in result.get("symbol_results", []):
+            instrument = instruments.get(item["symbol"], {})
+            item.update({"name": instrument.get("name", item["symbol"]), "source": instrument.get("source", "unknown")})
         paths = save_report(job_id, result, Path(data_root) / "reports")
-        summary = {"metrics": result["metrics"], "paths": paths, "audit_log": audit_path, "strategy": getattr(strategy, "name", strategy.__class__.__name__)}
+        summary = {"metrics": result["metrics"], "paths": paths, "audit_log": audit_path, "strategy": payload.get("strategy_name", "未命名策略"), "universe": result["universe"]}
         store.update_job(job_id, "completed", summary)
         _audit(data_root, job_id, "completed")
     except Exception as exc:  # Worker errors must be visible in the UI and logs.
