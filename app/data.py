@@ -662,20 +662,46 @@ class TushareUniverseSync:
                 wait_seconds = 61 if "频率超限" in str(exc) else min(2 ** attempt, 8)
                 time.sleep(wait_seconds)
 
+    def _stock_catalog(self, pro) -> tuple[pd.DataFrame, str, str | None]:
+        """优先使用 TuShare 目录；小时级限流时用一次性代码名称表补齐可读性。"""
+        try:
+            frame = self._request(
+                "stock_basic(L)",
+                lambda: pro.stock_basic(
+                    exchange="",
+                    list_status="L",
+                    fields="ts_code,symbol,name,area,industry,market,list_date",
+                ),
+                attempts=1,
+            )
+            return frame if frame is not None else pd.DataFrame(), "tushare-stock-basic", None
+        except RuntimeError as tushare_error:
+            try:
+                import akshare as ak
+
+                names = ak.stock_info_a_code_name()
+                if names is None or names.empty or not {"code", "name"}.issubset(names.columns):
+                    raise RuntimeError("代码名称表为空或缺少 code/name 字段")
+                frame = names[["code", "name"]].rename(columns={"code": "symbol"}).copy()
+                frame["symbol"] = frame["symbol"].astype(str).str.split(".").str[0].str.zfill(6)
+                frame["ts_code"] = frame["symbol"].map(lambda value: tushare_code(value, "stock"))
+                for column in ("area", "industry", "market", "list_date"):
+                    frame[column] = ""
+                warning = f"TuShare 股票目录暂受限，名称已由 AKShare 批量代码表补齐：{self._safe_error(tushare_error)}"
+                return frame, "akshare-code-name", warning
+            except Exception as fallback_error:
+                raise RuntimeError(
+                    "股票目录同步失败；TuShare 目录受限且备用名称表不可用："
+                    f"{self._safe_error(fallback_error)}"
+                ) from fallback_error
+
     def sync(self, start: str, end: str, progress=None) -> dict[str, Any]:
         start_key = pd.Timestamp(start).strftime("%Y%m%d")
         end_key = pd.Timestamp(end).strftime("%Y%m%d")
         if start_key > end_key:
             raise ValueError("开始日期不能晚于结束日期")
         pro = self._client()
-        basic_frame = self._request(
-            "stock_basic(L)",
-            lambda: pro.stock_basic(
-                exchange="",
-                list_status="L",
-                fields="ts_code,symbol,name,area,industry,market,list_date",
-            ),
-        )
+        basic_frame, catalog_source, catalog_warning = self._stock_catalog(pro)
         basic_frame = basic_frame.drop_duplicates("ts_code") if basic_frame is not None else pd.DataFrame()
         catalog_updated = self.store.catalog.update_stock_basics(basic_frame) if not basic_frame.empty else 0
 
@@ -690,7 +716,7 @@ class TushareUniverseSync:
         snapshot_root.mkdir(parents=True, exist_ok=True)
         downloaded = 0
         snapshot_rows = 0
-        warnings: list[str] = []
+        warnings: list[str] = [catalog_warning] if catalog_warning else []
         snapshot_paths: list[Path] = []
         for index, trade_date in enumerate(trade_dates, start=1):
             snapshot_path = snapshot_root / f"{trade_date}.csv.gz"
@@ -759,6 +785,7 @@ class TushareUniverseSync:
             "unique_market_rows": int(len(daily)),
             "excluded_non_a_share_rows": excluded_non_a_share_rows,
             "catalog_updated": int(catalog_updated),
+            "catalog_source": catalog_source,
             "active_catalog_count": len(active_symbols),
             "market_symbol_count": grouped_count,
             "saved_symbol_count": saved_symbols,

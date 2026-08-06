@@ -160,3 +160,42 @@ def test_tushare_universe_sync_is_resumable_and_persists_readable_stock_datasets
         ("600000", "浦发银行", "tushare"),
     ]
     assert DataStore(tmp_path).load("300750", "1d")["volume"].tolist() == [200000, 200000]
+
+
+def test_tushare_universe_sync_falls_back_to_bulk_names_when_stock_basic_is_rate_limited(tmp_path, monkeypatch):
+    class FakePro:
+        def __init__(self):
+            self.stock_basic_calls = 0
+
+        def stock_basic(self, **parameters):
+            self.stock_basic_calls += 1
+            raise Exception("stock_basic 频率超限(1次/小时)")
+
+        def trade_cal(self, **parameters):
+            return pd.DataFrame({"cal_date": ["20240807"], "is_open": [1]})
+
+        def daily(self, **parameters):
+            return pd.DataFrame(
+                {
+                    "ts_code": ["601318.SH"],
+                    "trade_date": [parameters["trade_date"]],
+                    "open": [40],
+                    "high": [41],
+                    "low": [39],
+                    "close": [40.5],
+                    "vol": [1000],
+                }
+            )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "akshare",
+        SimpleNamespace(stock_info_a_code_name=lambda: pd.DataFrame({"code": ["601318"], "name": ["中国平安"]})),
+    )
+    pro = FakePro()
+    result = TushareUniverseSync(DataStore(tmp_path), pro=pro).sync("2024-08-07", "2024-08-07")
+
+    assert pro.stock_basic_calls == 1
+    assert result["catalog_source"] == "akshare-code-name"
+    assert result["saved_symbol_count"] == 1
+    assert DataStore(tmp_path).resolve_universe("all", "1d")[0]["name"] == "中国平安"
