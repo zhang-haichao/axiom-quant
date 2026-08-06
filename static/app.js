@@ -456,7 +456,8 @@ function renderBatchDistribution(rows) {
   layout.xaxis = axisStyle({title: {text: '个股收益率', font: {size: 10}}, ticksuffix: '%', zeroline: true, zerolinecolor: '#6e818b'});
   layout.yaxis = axisStyle({title: {text: '股票数', font: {size: 10}}, rangemode: 'tozero'});
   layout.bargap = .08;
-  Plotly.react(target, [trace], layout, {responsive: true, displaylogo: false, displayModeBar: false});
+  Promise.resolve(Plotly.react(target, [trace], layout, {responsive: true, displaylogo: false, displayModeBar: false}))
+    .then(() => Plotly.Plots.resize(target));
 }
 
 function drawChart(points) {
@@ -641,8 +642,9 @@ async function loadJobs() {
     button.onclick = async () => {
       const report = await api(`/api/backtests/${button.dataset.job}/report`);
       state.jobId = button.dataset.job;
-      renderReport(report);
       showSection('workbench');
+      $('result-id').textContent = `任务 ${state.jobId}`;
+      renderReport(report);
     };
   });
 }
