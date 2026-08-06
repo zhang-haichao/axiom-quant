@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from app.backtest import BacktestConfig, run_backtest
+from app.backtest import BacktestConfig, run_backtest, run_batch_backtest
 from app.strategy import MACD_ZERO_SOURCE, Order, Strategy, StrategyLoader
 
 
@@ -41,6 +41,14 @@ class TwoAssetRotation(Strategy):
                 Order("600000", "buy", 100, reason="basket"),
                 Order("510300", "buy", 100, reason="basket"),
             ]
+        return []
+
+
+class GenericBuyAndHold(Strategy):
+    def on_day(self, context, timestamp, current_bars):
+        symbol = next(iter(current_bars))
+        if context.position(symbol) == 0:
+            return [Order(symbol, "buy", 100, reason="buy_and_hold")]
         return []
 
 
@@ -96,6 +104,44 @@ def create_strategy():
 """
     strategy = StrategyLoader.from_source(source)
     assert isinstance(strategy, Strategy)
+
+
+def test_batch_backtest_reports_cross_stock_distribution_and_extremes():
+    result = run_batch_backtest(
+        {
+            "600000": bars([10, 11, 12], "600000"),
+            "000001": bars([10, 9, 8], "000001"),
+            "300750": bars([10, 10, 10], "300750"),
+        },
+        GenericBuyAndHold,
+        BacktestConfig(initial_capital=100_000, commission_rate=0, min_commission=0, stamp_duty_rate=0, slippage_rate=0),
+        execution_mode="per_symbol",
+    )
+
+    assert result["execution_mode"] == "per_symbol"
+    assert result["metrics"]["sample_count"] == 3
+    assert result["metrics"]["profitable_count"] == 1
+    assert result["metrics"]["losing_count"] == 1
+    assert result["metrics"]["flat_count"] == 1
+    assert result["metrics"]["win_rate"] == 1 / 3
+    assert result["metrics"]["max_return_symbol"] == "600000"
+    assert result["metrics"]["min_return_symbol"] == "000001"
+    assert len(result["symbol_results"]) == 3
+    assert result["equity_curve"][-1]["total"] == 100_000
+
+
+def test_batch_backtest_portfolio_mode_runs_the_universe_once():
+    result = run_batch_backtest(
+        {"600000": bars([10, 10, 10]), "510300": bars([20, 21, 22], "510300")},
+        TwoAssetRotation,
+        BacktestConfig(initial_capital=100_000, commission_rate=0, min_commission=0, stamp_duty_rate=0, slippage_rate=0),
+        execution_mode="portfolio",
+    )
+
+    assert result["execution_mode"] == "portfolio"
+    assert result["universe"]["tested_count"] == 2
+    assert result["metrics"]["final_equity"] == 100_100
+    assert result["symbol_results"] == []
 
 
 def test_macd_zero_strategy_uses_any_symbol_and_trades_both_sides():

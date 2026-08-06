@@ -54,6 +54,28 @@ def test_data_store_exposes_readable_inventory_and_rich_detail(tmp_path):
     assert detail["records"][-1]["change_pct"] > 0
 
 
+def test_data_store_resolves_only_downloaded_stocks_with_stable_range_modes(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-02", periods=3, freq="B"),
+            "open": [10, 11, 12],
+            "high": [11, 12, 13],
+            "low": [9, 10, 11],
+            "close": [10, 11, 12],
+            "volume": [1000, 1100, 1200],
+        }
+    )
+    store = DataStore(tmp_path)
+    store.save(frame, "600000", "1d", "tushare", kind="stock")
+    store.save(frame, "000001", "1d", "tushare", kind="stock")
+    store.save(frame, "300750", "1d", "tushare", kind="stock")
+    store.save(frame, "510300", "1d", "tushare", kind="etf")
+
+    assert [item["symbol"] for item in store.resolve_universe("all", "1d")] == ["000001", "300750", "600000"]
+    assert [item["symbol"] for item in store.resolve_universe("fixed", "1d", limit=2)] == ["000001", "300750"]
+    assert [item["symbol"] for item in store.resolve_universe("selected", "1d", selected_symbols=["600000", "510300", "missing"])] == ["600000"]
+
+
 def test_tushare_code_adds_the_correct_exchange_suffix():
     assert tushare_code("600000", "stock") == "600000.SH"
     assert tushare_code("300750", "stock") == "300750.SZ"

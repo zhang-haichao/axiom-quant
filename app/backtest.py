@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -158,3 +158,104 @@ def run_backtest(bars: dict[str, pd.DataFrame], strategy: Strategy, config: Back
         if len(benchmark) > 1:
             metrics["benchmark_return"] = float(benchmark.iloc[-1] / benchmark.iloc[0] - 1)
     return BacktestResult(metrics, equity_curve, trades, asdict(config))
+
+
+def run_batch_backtest(
+    bars: dict[str, pd.DataFrame],
+    strategy_factory: Callable[[], Strategy],
+    config: BacktestConfig | None = None,
+    execution_mode: str = "per_symbol",
+) -> dict[str, Any]:
+    """Run one strategy over a universe, either independently per symbol or as one portfolio."""
+    config = config or BacktestConfig()
+    if execution_mode not in {"per_symbol", "portfolio"}:
+        raise ValueError("execution_mode 必须是 per_symbol 或 portfolio")
+    symbols = sorted(str(symbol) for symbol in bars)
+    if execution_mode == "portfolio":
+        result = run_backtest(bars, strategy_factory(), config).to_dict()
+        result.update(
+            {
+                "execution_mode": "portfolio",
+                "universe": {"requested_count": len(symbols), "tested_count": len(symbols), "failed_count": 0},
+                "symbol_results": [],
+                "failures": [],
+            }
+        )
+        return result
+
+    symbol_results: list[dict[str, Any]] = []
+    failures: list[dict[str, str]] = []
+    normalized_curves: dict[str, pd.Series] = {}
+    for symbol in symbols:
+        frame = bars[symbol]
+        try:
+            result = run_backtest({symbol: frame}, strategy_factory(), config)
+        except Exception as exc:
+            failures.append({"symbol": symbol, "error": str(exc)})
+            continue
+        metrics = result.metrics
+        dates = pd.to_datetime(frame["date"]) if "date" in frame else pd.Series(dtype="datetime64[ns]")
+        symbol_results.append(
+            {
+                "symbol": symbol,
+                "rows": int(len(frame)),
+                "start_date": dates.min().strftime("%Y-%m-%d") if len(dates) else None,
+                "end_date": dates.max().strftime("%Y-%m-%d") if len(dates) else None,
+                **metrics,
+            }
+        )
+        normalized_curves[symbol] = pd.Series(
+            {row["timestamp"]: float(row["total"]) / config.initial_capital for row in result.equity_curve},
+            dtype=float,
+        )
+
+    if not symbol_results:
+        failure_message = failures[0]["error"] if failures else "没有可回测的股票"
+        raise ValueError(f"批量回测没有成功样本：{failure_message}")
+
+    returns = np.asarray([float(item["total_return"]) for item in symbol_results], dtype=float)
+    profitable = int(np.sum(returns > 0))
+    losing = int(np.sum(returns < 0))
+    flat = int(len(returns) - profitable - losing)
+    no_trade = int(sum(float(item["trade_count"]) == 0 for item in symbol_results))
+    best = max(symbol_results, key=lambda item: float(item["total_return"]))
+    worst = min(symbol_results, key=lambda item: float(item["total_return"]))
+    metrics: dict[str, Any] = {
+        "sample_count": len(symbol_results),
+        "requested_count": len(symbols),
+        "failed_count": len(failures),
+        "profitable_count": profitable,
+        "losing_count": losing,
+        "flat_count": flat,
+        "no_trade_count": no_trade,
+        "win_rate": float(profitable / len(returns)),
+        "average_return": float(np.mean(returns)),
+        "median_return": float(np.median(returns)),
+        "min_return": float(np.min(returns)),
+        "max_return": float(np.max(returns)),
+        "return_std": float(np.std(returns)),
+        "return_p05": float(np.quantile(returns, 0.05)),
+        "return_p25": float(np.quantile(returns, 0.25)),
+        "return_p75": float(np.quantile(returns, 0.75)),
+        "return_p95": float(np.quantile(returns, 0.95)),
+        "average_max_drawdown": float(np.mean([float(item["max_drawdown"]) for item in symbol_results])),
+        "average_trade_count": float(np.mean([float(item["trade_count"]) for item in symbol_results])),
+        "max_return_symbol": best["symbol"],
+        "min_return_symbol": worst["symbol"],
+    }
+    curve_frame = pd.DataFrame(normalized_curves).sort_index()
+    mean_curve = curve_frame.mean(axis=1, skipna=True) * config.initial_capital
+    equity_curve = [
+        {"timestamp": str(timestamp), "cash": 0.0, "market_value": round(float(total), 2), "total": round(float(total), 2)}
+        for timestamp, total in mean_curve.items()
+    ]
+    return {
+        "execution_mode": "per_symbol",
+        "universe": {"requested_count": len(symbols), "tested_count": len(symbol_results), "failed_count": len(failures)},
+        "metrics": metrics,
+        "symbol_results": symbol_results,
+        "failures": failures,
+        "equity_curve": equity_curve,
+        "trades": [],
+        "config": asdict(config),
+    }

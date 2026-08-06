@@ -288,6 +288,56 @@ class DataStore:
                 continue
         return sorted(rows, key=lambda item: str(item.get("updated_at", "")), reverse=True)
 
+    def resolve_universe(
+        self,
+        mode: str,
+        interval: str = "1d",
+        selected_symbols: list[str] | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Resolve a stable stock universe from datasets already present in the data center."""
+        if mode not in {"selected", "all", "fixed"}:
+            raise ValueError("universe_mode 必须是 selected、all 或 fixed")
+        rows: list[dict[str, Any]] = []
+        for metadata_path in self.cache.glob("*.json"):
+            try:
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                symbol = str(metadata["symbol"])
+                row_interval = str(metadata["interval"])
+                kind = str(metadata.get("kind") or infer_instrument_kind(symbol))
+                if row_interval != interval or kind != "stock":
+                    continue
+                instrument = self.catalog.resolve(symbol, kind)
+                instrument.update(metadata.get("instrument") or {})
+                rows.append(
+                    {
+                        "symbol": symbol,
+                        "name": instrument["name"],
+                        "kind": "stock",
+                        "interval": row_interval,
+                        "source": metadata.get("source", "unknown"),
+                        "rows": int(metadata.get("rows", 0)),
+                        "start_date": metadata.get("start_date"),
+                        "end_date": metadata.get("end_date"),
+                    }
+                )
+            except (json.JSONDecodeError, OSError, KeyError, ValueError):
+                continue
+        by_symbol = {row["symbol"]: row for row in sorted(rows, key=lambda item: item["symbol"])}
+        if mode == "selected":
+            ordered = []
+            for symbol in selected_symbols or []:
+                value = str(symbol).strip()
+                if value in by_symbol and value not in {item["symbol"] for item in ordered}:
+                    ordered.append(by_symbol[value])
+            return ordered
+        ordered = list(by_symbol.values())
+        if mode == "fixed":
+            if limit is None or limit <= 0:
+                raise ValueError("固定数量股票池需要正整数 sample_size")
+            return ordered[:limit]
+        return ordered
+
     def metadata(self, symbol: str, interval: str) -> dict[str, Any] | None:
         path = self._path(symbol, interval).with_suffix(".json")
         if not path.exists():
