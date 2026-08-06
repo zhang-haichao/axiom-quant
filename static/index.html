@@ -59,8 +59,8 @@
         <section class="results-area">
           <div class="results-head"><div><span class="eyebrow">Latest Run</span><h2>回测结果</h2></div><div class="result-actions"><button class="ghost-button" id="download-report" disabled>⇩ 导出 HTML</button><span id="result-id">尚未运行</span></div></div>
           <div class="metric-grid" id="metrics"><div class="empty-state">运行一次回测后，这里会显示收益、回撤、波动和交易质量。</div></div>
-          <div class="chart-panel"><div class="chart-title"><h3>权益曲线</h3><span id="chart-caption">—</span></div><canvas id="equity-chart" height="230"></canvas></div>
-          <div class="trade-panel"><div class="chart-title"><h3>交易明细</h3><span id="trade-count">0 笔</span></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>成交额</th><th>已实现盈亏</th></tr></thead><tbody id="trades"><tr><td colspan="7" class="empty-cell">暂无交易记录</td></tr></tbody></table></div></div>
+          <div class="result-chart-grid"><div class="chart-panel"><div class="chart-title"><h3>平均权益曲线</h3><span id="chart-caption">—</span></div><canvas id="equity-chart" height="230"></canvas></div><div class="chart-panel"><div class="chart-title"><h3>个股收益分布</h3><span id="distribution-caption">—</span></div><div id="return-distribution" class="result-distribution" role="img" aria-label="个股回测收益分布"></div></div></div>
+          <div class="trade-panel"><div class="chart-title"><h3 id="result-table-title">逐股表现</h3><span id="trade-count">0 只</span></div><div class="table-wrap"><table><thead><tr id="result-table-head"><th>股票名称</th><th>代码</th><th>收益率</th><th>最大回撤</th><th>交易数</th><th>数据源</th></tr></thead><tbody id="trades"><tr><td colspan="6" class="empty-cell">暂无回测结果</td></tr></tbody></table></div></div>
         </section>
       </section>
 
@@ -121,7 +121,19 @@
         </section>
       </section>
 
-      <section class="section" id="section-strategies"><div class="section-heading"><span class="eyebrow">Strategy Library</span><h2>策略库</h2><p>内置示例和你保存的策略都可以直接载入工作台。</p></div><div class="strategy-list" id="strategy-list"></div></section>
+      <section class="section" id="section-strategies">
+        <div class="section-heading strategy-heading"><div><span class="eyebrow">Strategy Library</span><h2>策略库</h2><p>策略的新增、编辑、导入和删除都在这里完成；工作台只负责选择与运行。</p></div><div class="panel-actions"><button class="ghost-button" id="import-strategy"><span>⇧</span>导入 .py</button><input id="strategy-file" type="file" accept=".py,text/x-python" hidden /><button class="primary-button" id="new-strategy"><span>＋</span>新建策略</button></div></div>
+        <div class="strategy-library-grid">
+          <div class="strategy-list" id="strategy-list"></div>
+          <section class="panel library-editor-panel">
+            <div class="panel-head"><div><span class="eyebrow">Definition</span><h3 id="library-editor-title">策略详情</h3></div><span class="language-tag" id="library-edit-state">只读</span></div>
+            <div class="form-grid"><label>策略名称<input id="strategy-name" maxlength="60" /></label><label>运行方式<select id="strategy-execution-mode"><option value="per_symbol">逐股择时</option><option value="portfolio">组合选股</option></select></label></div>
+            <label>策略说明<input id="strategy-description-input" maxlength="240" placeholder="说明买入、卖出和股票池逻辑" /></label>
+            <label class="strategy-code-label">Python 策略代码<textarea id="strategy-code" spellcheck="false" aria-label="Python 策略代码"></textarea></label>
+            <div class="editor-foot"><span id="editor-status">选择左侧策略查看</span><div class="panel-actions"><button class="ghost-button danger-button" id="delete-strategy" disabled>删除</button><button class="primary-button" id="save-strategy" disabled><span>✓</span>保存</button></div></div>
+          </section>
+        </div>
+      </section>
 
       <section class="section" id="section-jobs"><div class="section-heading"><span class="eyebrow">Jobs & Reports</span><h2>任务与报告</h2><p>回测在独立 Worker 进程中运行，结果会持久化为 JSON 和 HTML。</p></div><div class="jobs-layout"><div class="panel"><div class="panel-head"><h3>回测任务</h3><button class="ghost-button" id="refresh-jobs">↻ 更新</button></div><div class="job-list" id="job-list"><div class="empty-state">暂无任务</div></div></div><div class="panel schedule-panel"><div class="panel-head"><div><span class="eyebrow">Scheduler</span><h3>定时回测</h3></div></div><label>任务名称<input id="schedule-name" value="收盘后策略复盘" /></label><label>间隔（分钟）<input type="number" id="schedule-interval" value="1440" min="1" /></label><button class="primary-button" id="create-schedule"><span>＋</span>创建定时任务</button><div class="schedule-list" id="schedule-list"></div></div></div></section>
     </main>

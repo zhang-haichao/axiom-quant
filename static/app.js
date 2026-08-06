@@ -9,6 +9,7 @@ const state = {
   dataRequestKey: null,
   stockUniverse: [],
   selectedStrategy: null,
+  libraryStrategy: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -93,26 +94,39 @@ function selectStrategy(name) {
   $('strategy-scope').textContent = item.execution_mode === 'per_symbol' ? '逐股择时' : '组合选股';
 }
 
+function openStrategyEditor(item, isNew = false) {
+  state.libraryStrategy = isNew ? null : item;
+  const editable = isNew || item?.editable;
+  $('strategy-name').value = item?.name || '';
+  $('strategy-name').disabled = !editable;
+  $('strategy-name').readOnly = Boolean(editable && !isNew);
+  $('strategy-description-input').value = item?.description || '';
+  $('strategy-description-input').disabled = !editable;
+  $('strategy-execution-mode').value = item?.execution_mode || 'per_symbol';
+  $('strategy-execution-mode').disabled = !editable;
+  $('strategy-code').value = item?.code || '';
+  $('strategy-code').disabled = !editable;
+  $('save-strategy').disabled = !editable;
+  $('delete-strategy').disabled = !item?.editable;
+  $('library-editor-title').textContent = isNew ? '新建策略' : (item?.name || '策略详情');
+  $('library-edit-state').textContent = editable ? '可编辑' : '内置只读';
+  $('editor-status').textContent = isNew ? '填写定义后保存到策略库' : `${item?.execution_mode === 'per_symbol' ? '逐股择时' : '组合选股'} · ${item?.type === 'example' ? '内置策略' : '用户策略'}`;
+}
+
 async function loadStrategies() {
   const data = await api('/api/strategies');
   state.strategies = [...(data.examples || []), ...(data.user || [])];
   const selector = $('strategy-select');
   selector.innerHTML = state.strategies.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)} · ${item.execution_mode === 'per_symbol' ? '逐股择时' : '组合选股'}</option>`).join('');
   const list = $('strategy-list');
-  list.innerHTML = state.strategies.map((item) => `<div class="strategy-item"><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description || (item.type === 'example' ? '内置可运行示例' : '用户策略 · Python'))}</p><button class="ghost-button" data-load-strategy="${escapeHtml(item.name)}">用于回测</button></div>`).join('');
-  list.querySelectorAll('[data-load-strategy]').forEach((button) => {
-    button.onclick = () => {
-      const item = state.strategies.find((strategy) => strategy.name === button.dataset.loadStrategy);
-      if (item) {
-        selectStrategy(item.name);
-        showSection('workbench');
-      }
-    };
-  });
+  list.innerHTML = state.strategies.map((item) => `<div class="strategy-item ${state.libraryStrategy?.name === item.name ? 'active' : ''}"><div class="strategy-card-head"><span>${item.execution_mode === 'per_symbol' ? '逐股择时' : '组合选股'}</span><small>${item.editable ? '用户' : '内置'}</small></div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description || (item.type === 'example' ? '内置可运行示例' : '用户策略 · Python'))}</p><div class="strategy-card-actions"><button class="ghost-button" data-edit-strategy="${escapeHtml(item.name)}">${item.editable ? '编辑' : '查看'}</button><button class="ghost-button" data-load-strategy="${escapeHtml(item.name)}">用于回测</button></div></div>`).join('');
+  list.querySelectorAll('[data-edit-strategy]').forEach((button) => { button.onclick = () => openStrategyEditor(state.strategies.find((strategy) => strategy.name === button.dataset.editStrategy)); });
+  list.querySelectorAll('[data-load-strategy]').forEach((button) => { button.onclick = () => { selectStrategy(button.dataset.loadStrategy); showSection('workbench'); }; });
   const preferred = state.strategies.find((item) => item.name === state.selectedStrategy)
     || state.strategies.find((item) => item.name === 'MACD 零轴 6/13/5')
     || state.strategies[0];
   if (preferred) selectStrategy(preferred.name);
+  if (!state.libraryStrategy && state.strategies[0]) openStrategyEditor(state.strategies[0]);
   syncUniverseControls();
 }
 
@@ -380,7 +394,7 @@ function renderDataChart() {
 }
 
 function formatMetric(key, value) {
-  const percentages = ['total_return', 'annual_return', 'max_drawdown', 'volatility', 'win_rate'];
+  const percentages = ['total_return', 'annual_return', 'max_drawdown', 'volatility', 'win_rate', 'average_return', 'median_return', 'min_return', 'max_return', 'return_std'];
   if (percentages.includes(key)) return `${(Number(value) * 100).toFixed(2)}%`;
   if (key === 'sharpe') return Number(value).toFixed(2);
   if (key.includes('capital') || key.includes('equity')) return `¥${Number(value).toLocaleString(undefined, {maximumFractionDigits: 0})}`;
@@ -389,13 +403,60 @@ function formatMetric(key, value) {
 
 function renderReport(report) {
   state.report = report;
-  const metrics = [['总收益', 'total_return'], ['基准收益', 'benchmark_return'], ['年化收益', 'annual_return'], ['最大回撤', 'max_drawdown'], ['夏普比率', 'sharpe'], ['胜率', 'win_rate']];
-  $('metrics').innerHTML = metrics.map(([label, key]) => `<div class="metric ${key === 'max_drawdown' && report.metrics[key] > 0.2 ? 'negative' : ''}"><span>${label}</span><strong>${formatMetric(key, report.metrics[key] || 0)}</strong></div>`).join('');
-  $('chart-caption').textContent = `最终净值 ¥${Number(report.metrics.final_equity).toLocaleString(undefined, {maximumFractionDigits: 0})}`;
-  $('trade-count').textContent = `${report.trades.length} 笔`;
-  $('trades').innerHTML = report.trades.length ? report.trades.map((trade) => `<tr><td>${trade.timestamp}</td><td>${trade.symbol}</td><td class="${trade.side}">${trade.side === 'buy' ? '买入' : '卖出'}</td><td>${trade.quantity}</td><td>${trade.price}</td><td>${Number(trade.value).toLocaleString()}</td><td>${trade.realized_pnl ?? '—'}</td></tr>`).join('') : '<tr><td colspan="7" class="empty-cell">策略没有产生交易</td></tr>';
+  const isBatch = report.execution_mode === 'per_symbol';
+  if (isBatch) {
+    const rows = [...(report.symbol_results || [])].sort((left, right) => Number(right.total_return) - Number(left.total_return));
+    const bySymbol = Object.fromEntries(rows.map((item) => [item.symbol, item]));
+    const best = bySymbol[report.metrics.max_return_symbol] || rows[0];
+    const worst = bySymbol[report.metrics.min_return_symbol] || rows[rows.length - 1];
+    const metricRows = [
+      ['回测股票', formatInteger(report.metrics.sample_count)],
+      ['个股胜率', formatPercent(report.metrics.win_rate)],
+      ['平均收益', formatPercent(report.metrics.average_return)],
+      ['中位收益', formatPercent(report.metrics.median_return)],
+      ['收益波动', formatPercent(report.metrics.return_std)],
+      ['最佳个股', `${best?.name || best?.symbol || '—'} · ${formatPercent(best?.total_return)}`],
+      ['最差个股', `${worst?.name || worst?.symbol || '—'} · ${formatPercent(worst?.total_return)}`],
+    ];
+    $('metrics').innerHTML = metricRows.map(([label, value], index) => `<div class="metric ${index === 6 ? 'negative' : ''}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+    const finalMean = report.equity_curve?.at(-1)?.total;
+    $('chart-caption').textContent = finalMean ? `平均终值 ¥${Number(finalMean).toLocaleString('zh-CN', {maximumFractionDigits: 0})}` : '按个股净值等权平均';
+    $('distribution-caption').textContent = `${formatInteger(rows.length)} 只股票 · 悬停查看区间`;
+    $('result-table-title').textContent = '逐股收益排行榜';
+    $('trade-count').textContent = `${rows.length} 只`;
+    $('result-table-head').innerHTML = '<th>股票名称</th><th>代码</th><th>收益率</th><th>最大回撤</th><th>交易数</th><th>数据源</th>';
+    $('trades').innerHTML = rows.length ? rows.map((item) => `<tr><td><strong>${escapeHtml(item.name || '待识别股票')}</strong></td><td><code>${escapeHtml(item.symbol)}</code></td><td class="${marketClass(item.total_return)}">${formatPercent(item.total_return)}</td><td>${formatPercent(-Math.abs(Number(item.max_drawdown) || 0))}</td><td>${formatInteger(item.trade_count)}</td><td>${escapeHtml(sourceLabel(item.source))}</td></tr>`).join('') : '<tr><td colspan="6" class="empty-cell">没有成功的逐股样本</td></tr>';
+    renderBatchDistribution(rows);
+  } else {
+    const metrics = [['总收益', 'total_return'], ['基准收益', 'benchmark_return'], ['年化收益', 'annual_return'], ['最大回撤', 'max_drawdown'], ['夏普比率', 'sharpe'], ['交易胜率', 'win_rate']];
+    $('metrics').innerHTML = metrics.map(([label, key]) => `<div class="metric ${key === 'max_drawdown' && report.metrics[key] > 0.2 ? 'negative' : ''}"><span>${label}</span><strong>${formatMetric(key, report.metrics[key] || 0)}</strong></div>`).join('');
+    $('chart-caption').textContent = `最终净值 ¥${Number(report.metrics.final_equity).toLocaleString(undefined, {maximumFractionDigits: 0})}`;
+    $('distribution-caption').textContent = '组合策略不拆分个股收益';
+    $('return-distribution').innerHTML = '<div class="chart-unavailable">组合选股策略以整体净值评估，不展示逐股收益分布。</div>';
+    $('result-table-title').textContent = '组合交易明细';
+    const trades = report.trades || [];
+    $('trade-count').textContent = `${trades.length} 笔`;
+    $('result-table-head').innerHTML = '<th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>成交额</th><th>已实现盈亏</th>';
+    $('trades').innerHTML = trades.length ? trades.map((trade) => `<tr><td>${escapeHtml(trade.timestamp)}</td><td>${escapeHtml(trade.symbol)}</td><td class="${trade.side}">${trade.side === 'buy' ? '买入' : '卖出'}</td><td>${trade.quantity}</td><td>${trade.price}</td><td>${Number(trade.value).toLocaleString()}</td><td>${trade.realized_pnl ?? '—'}</td></tr>`).join('') : '<tr><td colspan="7" class="empty-cell">策略没有产生交易</td></tr>';
+  }
   drawChart(report.equity_curve || []);
   $('download-report').disabled = false;
+}
+
+function renderBatchDistribution(rows) {
+  const target = $('return-distribution');
+  if (!window.Plotly || !rows.length) {
+    target.innerHTML = '<div class="chart-unavailable">暂无可绘制的个股收益样本。</div>';
+    return;
+  }
+  const values = rows.map((item) => Number(item.total_return) * 100);
+  const trace = {type: 'histogram', x: values, nbinsx: Math.min(42, Math.max(8, Math.round(Math.sqrt(values.length) * 2))), marker: {color: 'rgba(119,183,255,.76)', line: {color: '#77b7ff', width: .7}}, hovertemplate: '收益区间 %{x:.2f}%<br>股票数 %{y}<extra></extra>'};
+  const layout = chartBaseLayout();
+  layout.margin = {l: 46, r: 18, t: 20, b: 44};
+  layout.xaxis = axisStyle({title: {text: '个股收益率', font: {size: 10}}, ticksuffix: '%', zeroline: true, zerolinecolor: '#6e818b'});
+  layout.yaxis = axisStyle({title: {text: '股票数', font: {size: 10}}, rangemode: 'tozero'});
+  layout.bargap = .08;
+  Plotly.react(target, [trace], layout, {responsive: true, displaylogo: false, displayModeBar: false});
 }
 
 function drawChart(points) {
@@ -495,9 +556,13 @@ function buildBacktestPayload() {
 async function saveStrategy() {
   try {
     const name = $('strategy-name').value.trim();
-    await api('/api/strategies', {method: 'POST', body: JSON.stringify({name, code: $('strategy-code').value})});
-    $('editor-status').textContent = '已保存';
+    if (!name) throw new Error('请填写策略名称。');
+    await api('/api/strategies', {method: 'POST', body: JSON.stringify({name, description: $('strategy-description-input').value.trim(), execution_mode: $('strategy-execution-mode').value, code: $('strategy-code').value})});
+    $('editor-status').textContent = '已保存到策略库';
+    state.libraryStrategy = null;
     await loadStrategies();
+    const item = state.strategies.find((strategy) => strategy.name === name);
+    if (item) openStrategyEditor(item);
   } catch (error) {
     $('editor-status').textContent = error.message;
   }
@@ -512,8 +577,35 @@ async function importStrategy() {
     const response = await fetch('/api/strategies/import', {method: 'POST', body});
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || '导入失败');
-    loadEditor(data.name, data.code);
     await loadStrategies();
+    const item = state.strategies.find((strategy) => strategy.name === data.name);
+    if (item) openStrategyEditor(item);
+  } catch (error) {
+    $('editor-status').textContent = error.message;
+  }
+}
+
+function newStrategy() {
+  openStrategyEditor({
+    name: '',
+    description: '',
+    execution_mode: 'per_symbol',
+    code: `from app.strategy import Strategy, Order\n\nclass MyStrategy(Strategy):\n    def on_day(self, context, timestamp, current_bars):\n        # 在这里根据股票池行情返回买卖订单\n        return []\n\ndef create_strategy():\n    return MyStrategy()\n`,
+    editable: true,
+    type: 'user',
+  }, true);
+  $('strategy-name').focus();
+}
+
+async function deleteStrategy() {
+  const item = state.libraryStrategy;
+  if (!item?.editable) return;
+  if (!window.confirm(`确认删除用户策略“${item.name}”？此操作会移除策略文件。`)) return;
+  try {
+    await api(`/api/strategies/${encodeURIComponent(item.name)}`, {method: 'DELETE'});
+    state.libraryStrategy = null;
+    await loadStrategies();
+    $('editor-status').textContent = '策略已删除';
   } catch (error) {
     $('editor-status').textContent = error.message;
   }
@@ -596,6 +688,11 @@ async function refreshAll() {
 document.querySelectorAll('.nav-item').forEach((item) => { item.onclick = () => showSection(item.dataset.section); });
 document.querySelectorAll('[data-symbol-preset]').forEach((button) => { button.onclick = () => { $('data-symbols').value = button.dataset.symbolPreset; }; });
 $('run-backtest').onclick = runBacktest;
+$('new-strategy').onclick = newStrategy;
+$('save-strategy').onclick = saveStrategy;
+$('delete-strategy').onclick = deleteStrategy;
+$('import-strategy').onclick = () => $('strategy-file').click();
+$('strategy-file').onchange = importStrategy;
 $('strategy-select').onchange = () => { selectStrategy($('strategy-select').value); syncUniverseControls(); };
 $('universe-mode').onchange = syncUniverseControls;
 $('sample-size').onchange = syncUniverseControls;
@@ -633,6 +730,7 @@ $('download-data-json').onclick = () => {
 $('download-report').onclick = () => { if (state.jobId) window.open(`/api/backtests/${state.jobId}/report.html`, '_blank'); };
 window.addEventListener('resize', () => {
   if (state.report) drawChart(state.report.equity_curve || []);
+  if (state.report?.execution_mode === 'per_symbol' && window.Plotly) Plotly.Plots.resize($('return-distribution'));
   if (state.selectedDataDetail && window.Plotly && $('section-data').classList.contains('active')) Plotly.Plots.resize($('data-chart'));
 });
 
