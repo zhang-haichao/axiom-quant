@@ -26,28 +26,33 @@
       </header>
 
       <section class="section active" id="section-workbench">
-        <div class="workspace-grid">
-          <section class="panel editor-panel">
-            <div class="panel-head"><div><span class="eyebrow">Strategy Lab</span><h2>策略编辑器</h2></div><div class="panel-actions"><button class="icon-button" id="load-rotation" title="载入多标的动量轮动">⇄</button><button class="ghost-button" id="import-strategy"><span>⇧</span>导入 .py</button><input id="strategy-file" type="file" accept=".py,text/x-python" hidden /><button class="primary-button" id="save-strategy"><span>＋</span>保存策略</button></div></div>
-            <div class="strategy-meta"><label>策略名称<input id="strategy-name" value="我的策略" /></label><span class="language-tag">Python 3.12</span></div>
-            <textarea id="strategy-code" spellcheck="false" aria-label="Python 策略代码"></textarea>
-            <div class="editor-foot"><span>可信代码 · Worker 隔离执行</span><span id="editor-status">已载入示例</span></div>
+        <div class="workspace-grid selection-workspace">
+          <section class="panel strategy-choice-panel">
+            <div class="panel-head"><div><span class="eyebrow">Strategy</span><h2>选择策略</h2></div><span class="config-state" id="strategy-scope">—</span></div>
+            <label class="primary-select">策略库<select id="strategy-select" aria-describedby="strategy-description"><option value="">正在载入策略…</option></select></label>
+            <div class="strategy-brief">
+              <span class="strategy-index">01</span>
+              <div><strong id="selected-strategy-name">等待策略库</strong><p id="strategy-description">策略细节统一在策略库维护，工作台只负责选择和运行。</p></div>
+            </div>
+            <button class="ghost-button library-link" id="open-strategy-library">管理策略库 <span>→</span></button>
           </section>
 
           <section class="panel config-panel">
-            <div class="panel-head"><div><span class="eyebrow">Backtest Config</span><h2>回测配置</h2></div><span class="config-state">可编辑</span></div>
+            <div class="panel-head"><div><span class="eyebrow">Backtest Config</span><h2>回测配置</h2></div><span class="config-state">选择式</span></div>
             <div class="form-grid">
-              <label>标的代码<input id="symbols" value="600000,510300,000300" /></label>
+              <label>股票池范围<select id="universe-mode"><option value="all">全部已下载股票</option><option value="fixed">固定数量股票</option><option value="selected">自选数据集</option></select></label>
+              <label id="sample-size-field" hidden>股票数量<select id="sample-size"><option value="10">前 10 只</option><option value="50" selected>前 50 只</option><option value="100">前 100 只</option><option value="300">前 300 只</option><option value="500">前 500 只</option><option value="1000">前 1000 只</option></select></label>
               <label>频率<select id="interval"><option value="1d">日线</option><option value="1m">1 分钟</option><option value="5m">5 分钟</option><option value="15m">15 分钟</option></select></label>
+              <label>初始资金<select id="capital"><option value="100000">10 万元</option><option value="300000">30 万元</option><option value="500000">50 万元</option><option value="1000000">100 万元</option><option value="3000000">300 万元</option></select></label>
               <label>开始日期<input type="date" id="start" /></label>
               <label>结束日期<input type="date" id="end" /></label>
-              <label>初始资金<input type="number" id="capital" value="100000" min="1000" step="1000" /></label>
-              <label>数据源<select id="source"><option value="tushare">TuShare Pro</option><option value="akshare">AKShare</option><option value="baostock">Baostock</option><option value="synthetic">演示数据</option></select></label>
-              <label>基准指数<input id="benchmark" value="000300" /></label>
+              <label>基准指数<select id="benchmark"><option value="">不设置基准</option><option value="000300">沪深 300（000300）</option></select></label>
             </div>
-            <details class="advanced"><summary>交易成本与撮合规则</summary><div class="form-grid compact"><label>佣金率<input type="number" id="commission" value="0.0003" step="0.0001" /></label><label>最低佣金<input type="number" id="min-commission" value="5" step="1" /></label><label>卖出印花税<input type="number" id="stamp" value="0.001" step="0.0001" /></label><label>滑点率<input type="number" id="slippage" value="0.0005" step="0.0001" /></label></div><p class="hint">信号在当前 bar 收盘生成，默认下一根 K 线开盘成交；股票与 ETF 遵循 T+1。</p></details>
-            <button class="run-button" id="run-backtest"><span>▶</span>运行回测</button>
-            <div class="run-note"><span class="status-dot amber"></span><span id="run-status">数据不足时将明确标记为演示数据</span></div>
+            <label class="universe-picker" id="selected-universe-field" hidden>选择数据中心股票<select id="selected-symbols" multiple size="7" aria-describedby="universe-summary"></select></label>
+            <div class="universe-summary" id="universe-summary">将使用数据中心全部已下载日线股票。</div>
+            <details class="advanced"><summary>交易成本与撮合规则</summary><div class="form-grid compact"><label>佣金率<select id="commission"><option value="0.0002">万分之二</option><option value="0.0003" selected>万分之三</option><option value="0.0005">万分之五</option></select></label><label>最低佣金<select id="min-commission"><option value="0">不设最低</option><option value="5" selected>5 元</option></select></label><label>卖出印花税<select id="stamp"><option value="0.0005">万分之五</option><option value="0.001" selected>千分之一</option></select></label><label>滑点率<select id="slippage"><option value="0">不设滑点</option><option value="0.0005" selected>万分之五</option><option value="0.001">千分之一</option></select></label></div><p class="hint">信号在当前 bar 收盘生成，默认下一根 K 线开盘成交；A 股遵循 T+1。</p></details>
+            <button class="run-button" id="run-backtest"><span>▶</span>运行批量回测</button>
+            <div class="run-note"><span class="status-dot amber"></span><span id="run-status">只使用数据中心已下载的股票，不会临时替换成其他标的。</span></div>
           </section>
         </div>
 

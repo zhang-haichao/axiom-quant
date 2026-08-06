@@ -7,6 +7,8 @@ const state = {
   selectedDataDetail: null,
   dataChartView: 'price',
   dataRequestKey: null,
+  stockUniverse: [],
+  selectedStrategy: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -81,28 +83,61 @@ function setStatus(target, text, type = '') {
   target.className = `hint ${type}`;
 }
 
-function loadEditor(name, code) {
-  $('strategy-name').value = name;
-  $('strategy-code').value = code;
-  $('editor-status').textContent = `已载入：${name}`;
-  state.selectedStrategy = name;
+function selectStrategy(name) {
+  const item = state.strategies.find((strategy) => strategy.name === name);
+  if (!item) return;
+  state.selectedStrategy = item.name;
+  $('strategy-select').value = item.name;
+  $('selected-strategy-name').textContent = item.name;
+  $('strategy-description').textContent = item.description || '该策略尚未填写说明，请前往策略库补充。';
+  $('strategy-scope').textContent = item.execution_mode === 'per_symbol' ? '逐股择时' : '组合选股';
 }
 
 async function loadStrategies() {
   const data = await api('/api/strategies');
   state.strategies = [...(data.examples || []), ...(data.user || [])];
+  const selector = $('strategy-select');
+  selector.innerHTML = state.strategies.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)} · ${item.execution_mode === 'per_symbol' ? '逐股择时' : '组合选股'}</option>`).join('');
   const list = $('strategy-list');
-  list.innerHTML = state.strategies.map((item) => `<div class="strategy-item"><h3>${escapeHtml(item.name)}</h3><p>${item.type === 'example' ? '内置可运行示例' : '用户策略 · Python'}</p><button class="ghost-button" data-load-strategy="${escapeHtml(item.name)}">载入工作台</button></div>`).join('');
+  list.innerHTML = state.strategies.map((item) => `<div class="strategy-item"><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description || (item.type === 'example' ? '内置可运行示例' : '用户策略 · Python'))}</p><button class="ghost-button" data-load-strategy="${escapeHtml(item.name)}">用于回测</button></div>`).join('');
   list.querySelectorAll('[data-load-strategy]').forEach((button) => {
     button.onclick = () => {
       const item = state.strategies.find((strategy) => strategy.name === button.dataset.loadStrategy);
       if (item) {
-        loadEditor(item.name, item.code);
+        selectStrategy(item.name);
         showSection('workbench');
       }
     };
   });
-  if (!state.selectedStrategy && data.examples?.[0]) loadEditor(data.examples[0].name, data.examples[0].code);
+  const preferred = state.strategies.find((item) => item.name === state.selectedStrategy)
+    || state.strategies.find((item) => item.name === 'MACD 零轴 6/13/5')
+    || state.strategies[0];
+  if (preferred) selectStrategy(preferred.name);
+  syncUniverseControls();
+}
+
+async function loadUniverse() {
+  state.stockUniverse = await api(`/api/data/universe?interval=${encodeURIComponent($('interval').value)}`);
+  const selectedBefore = new Set([...$('selected-symbols').selectedOptions].map((option) => option.value));
+  $('selected-symbols').innerHTML = state.stockUniverse.map((item) => `<option value="${escapeHtml(item.symbol)}"${selectedBefore.has(item.symbol) ? ' selected' : ''}>${escapeHtml(item.name)}（${escapeHtml(item.symbol)}） · ${sourceLabel(item.source)}</option>`).join('');
+  syncUniverseControls();
+}
+
+function syncUniverseControls() {
+  const mode = $('universe-mode').value;
+  const count = state.stockUniverse.length;
+  $('sample-size-field').hidden = mode !== 'fixed';
+  $('selected-universe-field').hidden = mode !== 'selected';
+  if (mode === 'all') {
+    $('universe-summary').textContent = count ? `将回测数据中心全部 ${count} 只已下载股票。` : '数据中心还没有可回测股票，请先前往数据中心下载。';
+  } else if (mode === 'fixed') {
+    const requested = Number($('sample-size').value);
+    $('universe-summary').textContent = count ? `按代码稳定排序，回测前 ${Math.min(requested, count)} / ${count} 只股票。` : '数据中心还没有可回测股票，请先前往数据中心下载。';
+  } else {
+    const selected = [...$('selected-symbols').selectedOptions];
+    $('universe-summary').textContent = selected.length ? `已选择 ${selected.length} 只：${selected.slice(0, 3).map((option) => option.textContent.split(' · ')[0]).join('、')}${selected.length > 3 ? '…' : ''}` : '请从数据中心已下载股票中至少选择一只。';
+  }
+  $('run-backtest').disabled = !count || !state.selectedStrategy || (mode === 'selected' && !$('selected-symbols').selectedOptions.length);
 }
 
 function updateDataOverview(rows) {
@@ -404,7 +439,7 @@ async function runBacktest() {
   try {
     $('run-backtest').disabled = true;
     setStatus($('run-status'), '正在启动独立 Worker…');
-    const payload = {strategy_name: null, strategy_code: $('strategy-code').value, symbols: $('symbols').value.split(',').map((value) => value.trim()).filter(Boolean), start: $('start').value, end: $('end').value, interval: $('interval').value, source: $('source').value, allow_demo_fallback: true, initial_capital: Number($('capital').value), commission_rate: Number($('commission').value), min_commission: Number($('min-commission').value), stamp_duty_rate: Number($('stamp').value), slippage_rate: Number($('slippage').value), lot_size: 100, t_plus_one: true, benchmark_symbol: $('benchmark').value.trim() || null};
+    const payload = buildBacktestPayload();
     const job = await api('/api/backtests', {method: 'POST', body: JSON.stringify(payload)});
     state.jobId = job.job_id;
     $('result-id').textContent = `任务 ${job.job_id}`;
@@ -417,7 +452,7 @@ async function runBacktest() {
 }
 
 async function pollJob(id) {
-  for (let index = 0; index < 180; index += 1) {
+  for (let index = 0; index < 7200; index += 1) {
     const job = await api(`/api/backtests/${id}`);
     if (job.status === 'completed') {
       const report = await api(`/api/backtests/${id}/report`);
@@ -430,6 +465,31 @@ async function pollJob(id) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   throw new Error('回测超时，请查看任务日志');
+}
+
+function buildBacktestPayload() {
+  const mode = $('universe-mode').value;
+  const selectedSymbols = [...$('selected-symbols').selectedOptions].map((option) => option.value);
+  if (!state.selectedStrategy) throw new Error('请先从策略库选择策略。');
+  if (!state.stockUniverse.length) throw new Error('数据中心没有已下载股票，请先下载数据。');
+  if (mode === 'selected' && !selectedSymbols.length) throw new Error('请至少选择一只数据中心股票。');
+  return {
+    strategy_name: state.selectedStrategy,
+    universe_mode: mode,
+    selected_symbols: selectedSymbols,
+    sample_size: Number($('sample-size').value),
+    start: $('start').value,
+    end: $('end').value,
+    interval: $('interval').value,
+    initial_capital: Number($('capital').value),
+    commission_rate: Number($('commission').value),
+    min_commission: Number($('min-commission').value),
+    stamp_duty_rate: Number($('stamp').value),
+    slippage_rate: Number($('slippage').value),
+    lot_size: 100,
+    t_plus_one: true,
+    benchmark_symbol: $('benchmark').value || null,
+  };
 }
 
 async function saveStrategy() {
@@ -502,7 +562,7 @@ async function loadSchedules() {
 
 async function createSchedule() {
   try {
-    await api('/api/schedules', {method: 'POST', body: JSON.stringify({name: $('schedule-name').value, interval_minutes: Number($('schedule-interval').value), payload: {strategy_code: $('strategy-code').value, symbols: $('symbols').value.split(',').map((value) => value.trim()).filter(Boolean), start: $('start').value, end: $('end').value, interval: $('interval').value, source: $('source').value, allow_demo_fallback: true, initial_capital: Number($('capital').value), commission_rate: Number($('commission').value), min_commission: Number($('min-commission').value), stamp_duty_rate: Number($('stamp').value), slippage_rate: Number($('slippage').value), lot_size: 100, t_plus_one: true, benchmark_symbol: $('benchmark').value.trim() || null}})});
+    await api('/api/schedules', {method: 'POST', body: JSON.stringify({name: $('schedule-name').value, interval_minutes: Number($('schedule-interval').value), payload: buildBacktestPayload()})});
     await loadSchedules();
   } catch (error) {
     alert(error.message);
@@ -522,12 +582,11 @@ async function refreshAll() {
     $('health-text').textContent = health.status === 'ok' ? '服务正常' : '检查失败';
     if (!state.sourceInitialized) {
       const preferredSource = config.default_source || 'akshare';
-      $('source').value = preferredSource;
       $('data-source').value = preferredSource;
       $('source-label').textContent = sourceLabel(preferredSource);
       state.sourceInitialized = true;
     }
-    await Promise.all([loadStrategies(), loadCache(), loadJobs(), loadSchedules()]);
+    await Promise.all([loadStrategies(), loadCache(), loadUniverse(), loadJobs(), loadSchedules()]);
   } catch (error) {
     $('health-text').textContent = '服务不可用';
     console.error(error);
@@ -537,9 +596,12 @@ async function refreshAll() {
 document.querySelectorAll('.nav-item').forEach((item) => { item.onclick = () => showSection(item.dataset.section); });
 document.querySelectorAll('[data-symbol-preset]').forEach((button) => { button.onclick = () => { $('data-symbols').value = button.dataset.symbolPreset; }; });
 $('run-backtest').onclick = runBacktest;
-$('save-strategy').onclick = saveStrategy;
-$('import-strategy').onclick = () => $('strategy-file').click();
-$('strategy-file').onchange = importStrategy;
+$('strategy-select').onchange = () => { selectStrategy($('strategy-select').value); syncUniverseControls(); };
+$('universe-mode').onchange = syncUniverseControls;
+$('sample-size').onchange = syncUniverseControls;
+$('selected-symbols').onchange = syncUniverseControls;
+$('interval').onchange = loadUniverse;
+$('open-strategy-library').onclick = () => showSection('strategies');
 $('fetch-data').onclick = fetchData;
 $('refresh-all').onclick = refreshAll;
 $('refresh-cache').onclick = () => loadCache();
@@ -547,7 +609,6 @@ $('refresh-jobs').onclick = loadJobs;
 $('create-schedule').onclick = createSchedule;
 $('dataset-search').oninput = renderCache;
 $('dataset-kind-filter').onchange = renderCache;
-$('source').onchange = () => { $('source-label').textContent = sourceLabel($('source').value); };
 $('data-source').onchange = () => {
   const selectedSource = $('data-source').value;
   $('source-label').textContent = sourceLabel(selectedSource);
@@ -568,10 +629,6 @@ $('download-data-csv').onclick = () => {
 };
 $('download-data-json').onclick = () => {
   if (state.selectedDataset) window.location.href = `/api/data/${encodeURIComponent(state.selectedDataset.symbol)}/${encodeURIComponent(state.selectedDataset.interval)}/download?format=json`;
-};
-$('load-rotation').onclick = () => {
-  const item = state.strategies.find((strategy) => strategy.name === '多标的动量轮动');
-  if (item) loadEditor(item.name, item.code);
 };
 $('download-report').onclick = () => { if (state.jobId) window.open(`/api/backtests/${state.jobId}/report.html`, '_blank'); };
 window.addEventListener('resize', () => {
