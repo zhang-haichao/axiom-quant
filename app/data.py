@@ -659,7 +659,8 @@ class TushareUniverseSync:
             except Exception as exc:
                 if attempt + 1 >= attempts:
                     raise RuntimeError(f"TuShare {label} 请求失败：{self._safe_error(exc)}") from exc
-                time.sleep(min(2 ** attempt, 8))
+                wait_seconds = 61 if "频率超限" in str(exc) else min(2 ** attempt, 8)
+                time.sleep(wait_seconds)
 
     def sync(self, start: str, end: str, progress=None) -> dict[str, Any]:
         start_key = pd.Timestamp(start).strftime("%Y%m%d")
@@ -667,19 +668,15 @@ class TushareUniverseSync:
         if start_key > end_key:
             raise ValueError("开始日期不能晚于结束日期")
         pro = self._client()
-        basics = []
-        for status in ("L", "D", "P"):
-            frame = self._request(
-                f"stock_basic({status})",
-                lambda status=status: pro.stock_basic(
-                    exchange="",
-                    list_status=status,
-                    fields="ts_code,symbol,name,area,industry,market,list_date",
-                ),
-            )
-            if frame is not None and not frame.empty:
-                basics.append(frame)
-        basic_frame = pd.concat(basics, ignore_index=True).drop_duplicates("ts_code") if basics else pd.DataFrame()
+        basic_frame = self._request(
+            "stock_basic(L)",
+            lambda: pro.stock_basic(
+                exchange="",
+                list_status="L",
+                fields="ts_code,symbol,name,area,industry,market,list_date",
+            ),
+        )
+        basic_frame = basic_frame.drop_duplicates("ts_code") if basic_frame is not None else pd.DataFrame()
         catalog_updated = self.store.catalog.update_stock_basics(basic_frame) if not basic_frame.empty else 0
 
         calendar = self._request(
@@ -732,9 +729,10 @@ class TushareUniverseSync:
             raise RuntimeError("没有可用于全市场同步的 TuShare 日线快照")
         daily = pd.concat(daily_frames, ignore_index=True).drop_duplicates(["ts_code", "trade_date"])
         symbols = daily["ts_code"].astype(str).str.split(".").str[0].str.zfill(6)
-        non_a_share = symbols.str.startswith(("200", "900"))
-        excluded_non_a_share_rows = int(non_a_share.sum())
-        daily = daily.loc[~non_a_share].copy()
+        active_symbols = set(basic_frame["symbol"].astype(str).str.zfill(6)) if not basic_frame.empty else set(symbols)
+        excluded = symbols.str.startswith(("200", "900")) | ~symbols.isin(active_symbols)
+        excluded_non_a_share_rows = int(excluded.sum())
+        daily = daily.loc[~excluded].copy()
         failed_symbols: list[dict[str, str]] = []
         saved_symbols = 0
         grouped_count = int(daily["ts_code"].nunique())
@@ -761,6 +759,7 @@ class TushareUniverseSync:
             "unique_market_rows": int(len(daily)),
             "excluded_non_a_share_rows": excluded_non_a_share_rows,
             "catalog_updated": int(catalog_updated),
+            "active_catalog_count": len(active_symbols),
             "market_symbol_count": grouped_count,
             "saved_symbol_count": saved_symbols,
             "failed_symbols": failed_symbols,
