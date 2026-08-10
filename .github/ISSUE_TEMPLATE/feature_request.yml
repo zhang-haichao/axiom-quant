@@ -1,0 +1,43 @@
+name: 功能建议
+description: 提议新的数据、策略、回测或交互能力
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 请描述用户场景与当前限制，不要只描述预想实现。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望结果
+      description: 如何判断该能力已经完成？
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 功能区域
+      options:
+        - 数据中心
+        - 策略库
+        - 回测与报告
+        - 前端交互
+        - 工程与部署
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案与补充信息
+  - type: checkboxes
+    id: disclaimer
+    attributes:
+      label: 研究边界
+      options:
+        - label: 我理解本项目用于研究，不构成投资建议或收益承诺。
+          required: true

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/zhang-haichao/axiom-quant/security/advisories/new
+    about: 请通过私密渠道提交漏洞、Token 泄露或可利用细节。
