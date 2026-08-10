@@ -68,6 +68,58 @@ const sourceLabel = (source) => ({
 
 const intervalLabel = (interval) => ({'1d': '日线', '1m': '1 分钟', '5m': '5 分钟', '15m': '15 分钟'}[interval] || interval);
 
+const jobStatusLabel = (status) => ({queued: '排队中', running: '运行中', completed: '已完成', failed: '失败'}[status] || status || '未知状态');
+
+const jobRateLabel = (value) => {
+  const parsed = numberValue(value);
+  return parsed === null ? '—' : `${(parsed * 100).toFixed(2)}%`;
+};
+
+function jobUniverseLabel(job) {
+  const payload = job.payload || {};
+  const tested = numberValue(job.result?.metrics?.sample_count);
+  if (payload.universe_mode === 'all') return tested === null ? '全部已下载股票' : `全部股票 · ${formatInteger(tested)} 只`;
+  if (payload.universe_mode === 'fixed') return `固定前 ${formatInteger(payload.sample_size)} 只`;
+  if (payload.universe_mode === 'selected') return `自选 ${formatInteger(payload.selected_symbols?.length || 0)} 只`;
+  if (Array.isArray(payload.symbols)) return `旧版自选 ${formatInteger(payload.symbols.length)} 只`;
+  return '未记录股票池';
+}
+
+function renderJobRow(job) {
+  const payload = job.payload || {};
+  const config = payload.config || {};
+  const resultStrategy = typeof job.result?.strategy === 'string' ? job.result.strategy : job.result?.strategy?.name;
+  const strategyName = payload.strategy_name || resultStrategy || '未记录策略（旧任务）';
+  const executionMode = payload.execution_mode === 'per_symbol' ? '逐股择时' : payload.execution_mode === 'portfolio' ? '组合选股' : '旧版任务';
+  const dateRange = payload.start && payload.end ? `${payload.start} → ${payload.end}` : '未记录日期';
+  const source = payload.data_source_filter || payload.source;
+  const universe = `${jobUniverseLabel(job)}${source ? ` · ${sourceLabel(source)}` : ''}`;
+  const initialCapital = numberValue(config.initial_capital);
+  const costParts = [
+    `初始资金 ${initialCapital === null ? '—' : `¥${formatInteger(initialCapital)}`}`,
+    `佣金 ${jobRateLabel(config.commission_rate)}`,
+    `最低佣金 ${numberValue(config.min_commission) === null ? '—' : `¥${formatInteger(config.min_commission)}`}`,
+    `印花税 ${jobRateLabel(config.stamp_duty_rate)}`,
+    `滑点 ${jobRateLabel(config.slippage_rate)}`,
+    config.t_plus_one === true ? 'T+1' : config.t_plus_one === false ? '不限 T+1' : 'T+1 未记录',
+  ];
+  if (config.benchmark_symbol) costParts.push(`基准 ${config.benchmark_symbol}`);
+  const createdAt = String(job.created_at || '未知时间').replace('T', ' ');
+  const errorText = String(job.error || '').split(/\r?\n/, 1)[0].trim();
+  const error = job.status === 'failed' && errorText ? `<div class="job-error" title="${escapeHtml(errorText)}">${escapeHtml(errorText)}</div>` : '';
+  const action = job.status === 'completed' ? `<button type="button" data-job="${escapeHtml(job.id)}">查看报告</button>` : '';
+  return `<article class="job-row">
+    <div class="job-content">
+      <div class="job-title"><strong>${escapeHtml(strategyName)}</strong><span>${escapeHtml(executionMode)}</span></div>
+      <div class="job-meta"><span>${escapeHtml(universe)}</span><span>${escapeHtml(intervalLabel(payload.interval || '—'))}</span><span>${escapeHtml(dateRange)}</span></div>
+      <div class="job-config-line">${costParts.map((item) => `<span>${escapeHtml(item)}</span>`).join('')}</div>
+      ${error}
+      <small class="job-identity">任务 ${escapeHtml(job.id)} · 创建于 ${escapeHtml(createdAt)}</small>
+    </div>
+    <div class="job-side"><span class="job-status ${escapeHtml(job.status)}">${escapeHtml(jobStatusLabel(job.status))}</span>${action}</div>
+  </article>`;
+}
+
 function dateDefaults() {
   const end = new Date();
   const start = new Date(end);
@@ -637,7 +689,7 @@ async function fetchData() {
 
 async function loadJobs() {
   const jobs = await api('/api/backtests');
-  $('job-list').innerHTML = jobs.length ? jobs.map((job) => `<div class="job-row"><div><strong>${job.id}</strong><small>${job.created_at}</small></div><div><span class="job-status ${job.status}">${job.status}</span>${job.status === 'completed' ? ` <button data-job="${job.id}">查看报告</button>` : ''}</div></div>`).join('') : '<div class="empty-state">暂无任务</div>';
+  $('job-list').innerHTML = jobs.length ? jobs.map(renderJobRow).join('') : '<div class="empty-state">暂无任务</div>';
   $('job-list').querySelectorAll('[data-job]').forEach((button) => {
     button.onclick = async () => {
       const report = await api(`/api/backtests/${button.dataset.job}/report`);
